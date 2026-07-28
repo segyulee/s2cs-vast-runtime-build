@@ -24,7 +24,7 @@ def test_instance_request_provisions_large_shared_memory():
         )
     )
 
-    assert request["disk"] == 500
+    assert request["disk"] == 700
     assert request["runtype"] == "ssh_direct"
     assert "--shm-size=64g" in request["env"]
 
