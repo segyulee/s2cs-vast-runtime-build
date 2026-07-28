@@ -153,6 +153,16 @@ def test_profile_applies_only_explicit_lora_and_eight_gpu_overlays(tmp_path):
     assert "trainer.max_actor_ckpt_to_keep=2" in overrides
 
 
+def test_offer_id_is_manifest_metadata_not_a_hydra_override(tmp_path):
+    profile = _profile(
+        tmp_path,
+        hardware=replace(EightRTX5090Hardware(), offer_id=45_460_795),
+    )
+
+    assert profile.hardware.offer_id == 45_460_795
+    assert not any("offer" in override.split("=", 1)[0] for override in profile.hydra_overrides(tmp_path, tmp_path))
+
+
 def test_lora_learning_rate_override_is_explicit(tmp_path):
     profile = _profile(tmp_path, lora=LoraAdaptation(learning_rate=1e-5))
     overrides = profile.hydra_overrides(tmp_path, tmp_path / "checkpoints")

@@ -36,3 +36,15 @@ def test_runtime_image_checks_trainer_modules_and_lora_sync_patch():
     for module in ("verl", "sglang", "peft", "transformers", "flash_attn", "flashinfer"):
         assert module in dockerfile
     assert "collect_merged_lora_params" in dockerfile
+
+
+def test_image_workflow_verifies_anonymous_digest():
+    repo_root = Path(__file__).resolve().parents[2]
+    workflow = (repo_root / ".github/workflows/build-vast-runtime.yml").read_text(
+        encoding="utf-8"
+    )
+
+    assert "ghcr.io/token?scope=repository:" in workflow
+    assert "docker-content-digest:" in workflow
+    assert "steps.build.outputs.digest" in workflow
+    assert "api.github.com/user/packages" not in workflow

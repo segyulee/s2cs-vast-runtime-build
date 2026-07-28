@@ -54,6 +54,21 @@ flowchart LR
 [`deploy/vast/offer-45028032.json`](../deploy/vast/offer-45028032.json)에
 보존했다.
 
+가용성은 고정값이 아니다. 2026-07-28 최종 준비 중 `45028032`이
+`rentable=false, rented=false`로 바뀐 시점이 있었다. 따라서 이 문서의
+사양 검증과 별개로 결제 직전 아래 명령의 `ok=true`가 필수다.
+
+```bash
+python scripts/check_vast_offer.py
+```
+
+선택 offer가 비가용이면 이 명령은 같은 hard minimum을 만족하는
+8×5090 대체 offer를 가격순으로 함께 출력한다. 대체 offer로 자동 결제하지
+않으며, ID·가격·신뢰도·네트워크를 확인하고 사용자가 선택한 뒤 진행한다.
+대체 ID를 선택했다면 모든 dry-run/smoke/full 학습 명령에
+`--offer-id 실제_ID`를 추가한다. 이 값은 manifest 메타데이터일 뿐
+Hydra 학습 config를 바꾸지 않는다.
+
 | 자원 | offer 45028032 |
 | --- | ---: |
 | GPU | RTX 5090 8장 |

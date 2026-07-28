@@ -154,6 +154,8 @@ class Qwen3LoraProfile:
         hardware = self.hardware
         if hardware.num_gpus != 8:
             errors.append("this profile requires exactly eight GPUs")
+        if hardware.offer_id <= 0:
+            errors.append("offer_id must be a positive Vast offer identifier")
         if hardware.fsdp_size <= 0 or hardware.num_gpus % hardware.fsdp_size:
             errors.append("fsdp_size must be a positive divisor of num_gpus")
         if recipe.rollout_n < 2:
@@ -617,6 +619,12 @@ def build_parser() -> argparse.ArgumentParser:
     parser.add_argument("--experiment-name", default="value4k_band17_qwen3_4b_lora_8x5090")
     parser.add_argument("--project-name", default="trainer_verl_value4k")
     parser.add_argument(
+        "--offer-id",
+        type=int,
+        default=hardware.offer_id,
+        help="Vast offer identifier recorded in the launch manifest; does not alter Hydra config",
+    )
+    parser.add_argument(
         "--model-path",
         type=Path,
         help=(
@@ -719,6 +727,7 @@ def main(argv: Sequence[str] | None = None) -> int:
             learning_rate=args.lora_learning_rate,
         ),
         hardware=EightRTX5090Hardware(
+            offer_id=args.offer_id,
             fsdp_size=args.fsdp_size,
             actor_max_token_len_per_gpu=args.actor_max_token_len_per_gpu,
             rollout_log_prob_max_token_len_per_gpu=args.rollout_log_prob_max_token_len_per_gpu,
@@ -784,6 +793,7 @@ def main(argv: Sequence[str] | None = None) -> int:
                 "model": profile.recipe.model,
                 "model_revision": _QWEN_MODEL_REVISION,
                 "runtime_model_path": profile.runtime_model_path,
+                "offer_id": profile.hardware.offer_id,
                 "gpus": args.gpus,
                 "rollout_tp": 1,
                 "rollout_replicas": profile.hardware.num_gpus,

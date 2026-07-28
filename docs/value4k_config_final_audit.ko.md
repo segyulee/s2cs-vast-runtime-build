@@ -30,10 +30,10 @@ SEAL은 임의로 결정하지 않는다. 실행자가 `0.02` 또는 `0.0`을 �
 | legacy launcher SHA-256 | `043776bbeb91523037f292304a3d47232a0445ed41671a032988434771394de8` |
 | legacy LiteResearcher commit | `a44a2c1d0c55c15cb617eb4bacf2a1658ee59d70` |
 | 현재 launcher | `src/s2cs/trainer/qwen3_lora_8x5090.py` |
-| 현재 launcher SHA-256 | `8314e8e0fdfe6bbf256e2d462212925a8e3bd1877dbbbaa992e1a2403101380d` |
+| 현재 launcher SHA-256 | `059401709986a99c7112354f86b7f0ef41c26d3fefebb189126834fec09d0b50` |
 | canonical JSONL SHA-256 | `4f73bb307c8bf6c47953c5a39caa4aa60243c0b24376db9249260031fb02deb0` |
 | canonical parquet SHA-256 | `c716e9434eac18596ce87c90f09aeaa75d4160d29e29096043675fe380b2b46b` |
-| canonical dry-run SHA-256 | `e6c11a62b2aa4b243bc2241106fa51bdee86e4eedf91de34d1b36084666382af` |
+| canonical dry-run SHA-256 | `6407a89a7c8cfa959f939265771b01760ccdaa26a7ffce3da23771fd4969196c` |
 
 현재 launcher hash는 이 문서 작성 시점의 값이다. launcher를 수정하면
 이 감사와 dry-run을 다시 수행하고 hash도 갱신해야 한다.
@@ -53,6 +53,9 @@ dry-run은 실제 staged model 디렉터리
 extra Hydra override가 위 계층의 key를 덮으려 하면 기본적으로 거부한다.
 2-step smoke처럼 비정규 진단일 때만
 `--allow-noncanonical-overrides`를 명시해야 한다.
+
+`--offer-id`는 실제 Vast 계약 ID를 launch manifest에 남기는 운영
+메타데이터다. 어떤 값을 주어도 Hydra override 목록은 변하지 않는다.
 
 ## 고정된 legacy 학습 의미
 

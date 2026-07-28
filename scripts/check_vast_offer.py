@@ -8,6 +8,7 @@ import urllib.request
 
 OFFER_ID = 45_028_032
 SEARCH_URL = "https://console.vast.ai/api/v0/bundles/"
+DISK_GB = 500
 
 
 def validate_offer(offer: dict) -> list[str]:
@@ -32,29 +33,72 @@ def validate_offer(offer: dict) -> list[str]:
     return errors
 
 
+def _search(payload: dict) -> list[dict]:
+    request = urllib.request.Request(
+        SEARCH_URL,
+        data=json.dumps(payload).encode(),
+        headers={"Content-Type": "application/json"},
+        method="POST",
+    )
+    with urllib.request.urlopen(request, timeout=20) as response:
+        return json.loads(response.read()).get("offers", [])
+
+
+def _hourly_with_storage(offer: dict) -> float:
+    storage_hourly = DISK_GB * float(offer.get("storage_cost", 0)) / (30 * 24)
+    return round(float(offer.get("dph_base", 0)) + storage_hourly, 4)
+
+
+def alternative_offers(offers: list[dict], limit: int = 5) -> list[dict]:
+    """Return currently rentable drop-in 8×5090 hosts that pass hard minima."""
+    candidates = []
+    for offer in offers:
+        if (
+            offer.get("id") != OFFER_ID
+            and offer.get("rentable") is True
+            and offer.get("rented") is False
+            and offer.get("verification") == "verified"
+            and offer.get("gpu_name") == "RTX 5090"
+            and offer.get("num_gpus") == 8
+            and offer.get("gpu_ram", 0) >= 32_000
+            and offer.get("cpu_cores_effective", 0) >= 128
+            and offer.get("cpu_ram", 0) >= 700 * 1024
+            and offer.get("disk_space", 0) >= DISK_GB
+            and offer.get("reliability", 0) >= 0.99
+            and offer.get("compute_cap", 0) >= 1200
+        ):
+            candidates.append(offer)
+    candidates.sort(key=_hourly_with_storage)
+    return [
+        {
+            "offer_id": offer["id"],
+            "ram_gib": round(float(offer["cpu_ram"]) / 1024, 1),
+            "cpu_cores_effective": offer["cpu_cores_effective"],
+            "disk_available_gb": offer["disk_space"],
+            "reliability": offer["reliability"],
+            "inet_down_mbps": offer.get("inet_down"),
+            "inet_up_mbps": offer.get("inet_up"),
+            "disk_read_mb_s": offer.get("disk_bw"),
+            "estimated_usd_per_hour_with_500gb": _hourly_with_storage(offer),
+        }
+        for offer in candidates[:limit]
+    ]
+
+
 def main() -> int:
-    payload = json.dumps(
+    offers = _search(
         {
             "limit": 10,
             "type": "on-demand",
             "ask_contract_id": {"eq": OFFER_ID},
         }
-    ).encode()
-    request = urllib.request.Request(
-        SEARCH_URL,
-        data=payload,
-        headers={"Content-Type": "application/json"},
-        method="POST",
     )
-    with urllib.request.urlopen(request, timeout=20) as response:
-        offers = json.loads(response.read()).get("offers", [])
     if not offers:
         print(json.dumps({"ok": False, "errors": ["offer was not returned by the marketplace"]}, indent=2))
         return 1
 
     offer = offers[0]
     errors = validate_offer(offer)
-    storage_hourly = 500 * float(offer.get("storage_cost", 0)) / (30 * 24)
     summary = {
         "ok": not errors,
         "offer_id": offer.get("id"),
@@ -67,9 +111,23 @@ def main() -> int:
         "disk_available_gb": offer.get("disk_space"),
         "reliability": offer.get("reliability"),
         "compute_usd_per_hour": offer.get("dph_base"),
-        "estimated_usd_per_hour_with_500gb": round(float(offer.get("dph_base", 0)) + storage_hourly, 4),
+        "estimated_usd_per_hour_with_500gb": _hourly_with_storage(offer),
         "errors": errors,
     }
+    if errors:
+        candidates = _search(
+            {
+                "limit": 100,
+                "type": "on-demand",
+                "gpu_name": {"eq": "RTX 5090"},
+                "num_gpus": {"eq": 8},
+                "rentable": {"eq": True},
+                "verification": {"eq": "verified"},
+                "reliability": {"gte": 0.99},
+                "disk_space": {"gte": DISK_GB},
+            }
+        )
+        summary["drop_in_alternatives"] = alternative_offers(candidates)
     print(json.dumps(summary, ensure_ascii=False, indent=2))
     return int(bool(errors))
 
