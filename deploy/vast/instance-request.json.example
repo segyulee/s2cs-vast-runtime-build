@@ -3,6 +3,6 @@
   "disk": 500,
   "runtype": "ssh_direct",
   "label": "s2cs-value4k-8x5090",
+  "env": "--shm-size=64g",
   "onstart": "bash /opt/scholar-search-rl/deploy/vast/onstart.sh"
 }
-

@@ -19,6 +19,7 @@ _MODEL_DIRS = (
     "Qwen3-4B-Thinking-2507-768f209d",
     "bge-m3-5617a9f6",
 )
+_METADATA_FILES = ("papers.duckdb", "edges.parquet", "papers_meta.parquet")
 
 
 def sha256(path: Path) -> str:
@@ -32,6 +33,15 @@ def sha256(path: Path) -> str:
 def _record(path: Path, relative_to: Path) -> dict[str, object]:
     return {
         "path": path.relative_to(relative_to).as_posix(),
+        "bytes": path.stat().st_size,
+        "sha256": sha256(path),
+    }
+
+
+def _record_external(path: Path, logical_path: str) -> dict[str, object]:
+    return {
+        "path": logical_path,
+        "source": str(path),
         "bytes": path.stat().st_size,
         "sha256": sha256(path),
     }
@@ -108,6 +118,30 @@ def _model_records(staging: Path) -> list[dict[str, object]]:
     return records
 
 
+def _corpus_records(processed: Path) -> list[dict[str, object]]:
+    records = []
+    for name in _METADATA_FILES:
+        path = processed / name
+        if not path.is_file():
+            raise FileNotFoundError(f"corpus metadata is missing: {path}")
+        records.append(_record_external(path, f"processed/{name}"))
+    return records
+
+
+def _snapshot_record(snapshot: Path) -> dict[str, object]:
+    checksum = Path(f"{snapshot}.sha256")
+    if not snapshot.is_file() or not checksum.is_file():
+        raise FileNotFoundError(f"Milvus snapshot or checksum is missing: {snapshot}")
+    expected = checksum.read_text(encoding="utf-8").split()[0]
+    actual = sha256(snapshot)
+    if actual != expected:
+        raise RuntimeError(f"Milvus snapshot hash mismatch: {snapshot}")
+    return {
+        **_record_external(snapshot, "milvus-cold-snapshot.tar.zst"),
+        "checksum_file": str(checksum),
+    }
+
+
 def build_parser() -> argparse.ArgumentParser:
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--repo", type=Path, default=Path(__file__).resolve().parents[1])
@@ -116,6 +150,16 @@ def build_parser() -> argparse.ArgumentParser:
         type=Path,
         default=Path("/mnt/DATA0/segyu/s2cs-vast-staging"),
     )
+    parser.add_argument(
+        "--processed-dir",
+        type=Path,
+        default=Path("/shared/segyu/datasets/s3/processed"),
+    )
+    parser.add_argument(
+        "--milvus-snapshot",
+        type=Path,
+        help="default: STAGING_ROOT/milvus-cold-snapshot.tar.zst",
+    )
     return parser
 
 
@@ -123,6 +167,12 @@ def main() -> int:
     args = build_parser().parse_args()
     repo = args.repo.expanduser().resolve()
     staging = args.staging_root.expanduser().resolve()
+    processed = args.processed_dir.expanduser().resolve()
+    snapshot = (
+        args.milvus_snapshot.expanduser().resolve()
+        if args.milvus_snapshot
+        else staging / "milvus-cold-snapshot.tar.zst"
+    )
     staging.mkdir(parents=True, exist_ok=True)
 
     manifest = {
@@ -132,14 +182,10 @@ def main() -> int:
         "canonical_data": _copy_canonical(repo, staging),
         "models": _model_records(staging),
         "corpus": {
-            "status": "external_pending",
-            "required": [
-                "processed/papers.duckdb",
-                "processed/edges.parquet",
-                "processed/papers_meta.parquet",
-                "processed/embeddings_paper/",
-                "processed/embeddings_chunk/",
-            ],
+            "status": "preingested",
+            "metadata": _corpus_records(processed),
+            "milvus_snapshot": _snapshot_record(snapshot),
+            "embedding_parquet_transfer_required": False,
         },
     }
     output = staging / "artifact-index.json"
@@ -148,7 +194,7 @@ def main() -> int:
     os.replace(temporary, output)
     print(output)
     print(f"prepared fixed artifacts: {sum(item['bytes'] for item in manifest['models']) / 2**30:.2f} GiB models")
-    print("corpus paths remain pending until the laboratory embedding job finishes")
+    print("recorded verified metadata and pre-ingested Milvus cold snapshot")
     return 0
 
 

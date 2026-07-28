@@ -226,6 +226,15 @@ python scripts/tree_manifest.py create data/processed \
   --require embeddings_chunk
 ```
 
+현재 연구실 canonical 결과:
+
+```text
+paper embedding: 23 shards, 1,117,706 rows, 1,024-d dense + learned sparse
+chunk embedding: 171 shards, 34,091,607 rows, 1,024-d dense
+papers_meta: 1,117,706 rows
+edges: 752,801 rows
+```
+
 ### 7.2 동일 버전 Milvus에 ingest
 
 연구실 `.env`를 만든 뒤 pin된 stack을 시작한다.
@@ -247,12 +256,17 @@ uv run python -m s2cs.env.etl.ingest_milvus \
   --minio-secret-key 'DEPLOY_LAB_ENV의_값' \
   --embeddings-paper-dir data/processed/embeddings_paper \
   --embeddings-chunk-dir data/processed/embeddings_chunk \
-  --papers-meta-path data/processed/papers_meta.parquet
+  --papers-meta-path data/processed/papers_meta.parquet \
+  --stage-workers 16
 ```
 
 부분 ingest에서 `num_entities > 0`만 보고 완료로 오판하지 않도록 실제
 기대 row 수와 collection entity count를 비교한다. paper dense/sparse,
 chunk dense index와 실제 검색도 확인한다.
+
+staging은 같은 `s3_prefix` 아래 MinIO에 완전히 올라간 shard를 재사용한다.
+중단된 multipart upload는 완료 object로 보이지 않으므로 재시작해도
+깨진 shard를 완료로 오판하지 않는다.
 
 ### 7.3 cold snapshot 생성
 
@@ -287,9 +301,17 @@ python scripts/prepare_vast_bundle.py
 scripts/build_vast_image.sh REGISTRY/s2cs-vast:2026-07-28 --push
 ```
 
-현재 연구실 계정은 Docker socket 권한과 passwordless sudo가 없어 여기서
-image build만 자동 실행할 수 없다. Docker 권한이 있는 계정/CI에서 위
-명령을 한 번 실행하고, 가능하면 push 후 digest로 Vast image를 지정한다.
+연구실 계정에는 Docker socket 권한이 없으므로 실제 build/push는 공개
+builder 저장소의 GitHub Actions에서 수행한다.
+
+```text
+https://github.com/segyulee/s2cs-vast-runtime-build
+```
+
+workflow는 dependency cache를 사용하고, `verl`, `sglang`, `peft`,
+`transformers`, `flash_attn`, `flashinfer` 및 LoRA-to-SGLang sync
+함수를 image build 중 검사한다. 최종 실행에는 tag가 아니라 workflow가
+기록한 `ghcr.io/...@sha256:...` digest를 쓴다.
 
 ## 8. 대여 직후 실행 순서
 
@@ -302,8 +324,9 @@ python scripts/check_vast_offer.py
 1. offer `45028032`을 500GB로 생성한다.
 2. 미리 push한 image digest를 사용한다.
 3. launch mode는 `SSH`로 선택하고 on-start에 아래 한 줄을 넣는다.
-4. 외부로는 SSH port만 사용하고 19530/8000/9000을 공개하지 않는다.
-5. SSH host와 port를 받은 즉시 hardware preflight를 실행한다.
+4. Docker options에 `--shm-size=64g`를 넣는다.
+5. 외부로는 SSH port만 사용하고 19530/8000/9000을 공개하지 않는다.
+6. SSH host와 port를 받은 즉시 hardware preflight를 실행한다.
 
 ```bash
 bash /opt/scholar-search-rl/deploy/vast/onstart.sh
@@ -325,10 +348,15 @@ python scripts/vast_preflight.py --hardware-only
 
 ```bash
 scripts/upload_vast_assets.sh USER@HOST SSH_PORT
-scripts/upload_vast_metadata.sh USER@HOST SSH_PORT data/processed
-scripts/upload_milvus_snapshot.sh USER@HOST SSH_PORT \
+scripts/upload_vast_metadata.sh USER@HOST SSH_PORT \
+  /shared/segyu/datasets/s3/processed
+scripts/stream_milvus_snapshot.sh USER@HOST SSH_PORT \
   /mnt/DATA0/segyu/s2cs-vast-staging/milvus-cold-snapshot.tar.zst
 ```
+
+마지막 명령은 local archive를 checksum 검증한 뒤 SSH pipe에서 바로
+압축 해제한다. Vast에 `archive + 풀린 state` 두 벌을 동시에 저장하지
+않으므로 500GB 볼륨의 peak 사용량을 줄인다.
 
 Vast에서 runtime 환경을 만든다. 서비스는 loopback에만 bind한다.
 
@@ -353,12 +381,11 @@ JUDGE_API_KEY=REDACTED
 JUDGE_MAX_CONCURRENCY=16
 ```
 
-snapshot을 fresh service directory에 복원하고 상태를 확인한다.
+stream 복원이 만든 `.initialized` marker를 확인한 뒤 서비스를 시작한다.
 
 ```bash
-scripts/restore_milvus_cold_snapshot.sh \
-  /workspace/staging/milvus-cold-snapshot.tar.zst
-
+test -f /workspace/services/.initialized
+supervisorctl -c /etc/supervisor/supervisord.conf start etcd minio milvus embed
 supervisorctl -c /etc/supervisor/supervisord.conf status
 curl -fsS http://127.0.0.1:8000/health | jq
 curl -fsS http://127.0.0.1:9091/healthz

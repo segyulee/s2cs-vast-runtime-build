@@ -26,7 +26,10 @@ for port in 2379 9000 19530; do
 done
 
 temporary="${output}.partial"
-tar --zstd --create --file "${temporary}" --directory "${state_root}" etcd minio milvus
+# The snapshot is hundreds of GiB before compression. Use all available CPU
+# cores at a moderate level so packing does not become the rental blocker.
+tar --use-compress-program='zstd -T0 -3' \
+  --create --file "${temporary}" --directory "${state_root}" etcd minio milvus
 mv "${temporary}" "${output}"
 (
   cd "$(dirname "${output}")"

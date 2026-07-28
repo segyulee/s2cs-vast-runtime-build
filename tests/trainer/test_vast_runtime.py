@@ -1,3 +1,4 @@
+import json
 from pathlib import Path
 
 
@@ -13,3 +14,25 @@ def test_milvus_uses_packaged_config_with_external_etcd_and_minio():
     assert script.index("cd /opt/milvus-root/etc/milvus") < script.index(
         "exec /opt/milvus-root/usr/bin/milvus run standalone"
     )
+
+
+def test_instance_request_provisions_large_shared_memory():
+    repo_root = Path(__file__).resolve().parents[2]
+    request = json.loads(
+        (repo_root / "deploy/vast/instance-request.json.example").read_text(
+            encoding="utf-8"
+        )
+    )
+
+    assert request["disk"] == 500
+    assert request["runtype"] == "ssh_direct"
+    assert "--shm-size=64g" in request["env"]
+
+
+def test_runtime_image_checks_trainer_modules_and_lora_sync_patch():
+    repo_root = Path(__file__).resolve().parents[2]
+    dockerfile = (repo_root / "deploy/vast/Dockerfile").read_text(encoding="utf-8")
+
+    for module in ("verl", "sglang", "peft", "transformers", "flash_attn", "flashinfer"):
+        assert module in dockerfile
+    assert "collect_merged_lora_params" in dockerfile

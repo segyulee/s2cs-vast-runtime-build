@@ -23,7 +23,9 @@ import dataclasses
 import json
 import logging
 import time
+from concurrent.futures import ThreadPoolExecutor, as_completed
 from pathlib import Path
+from typing import Callable
 
 import duckdb
 import pyarrow as pa
@@ -48,6 +50,8 @@ from s2cs.env.milvus_client import (
 )
 
 log = logging.getLogger(__name__)
+EXPECTED_PAPER_ROWS = 1_117_706
+EXPECTED_CHUNK_ROWS = 34_091_607
 
 
 @dataclasses.dataclass(frozen=True)
@@ -64,6 +68,7 @@ class IngestMilvusArgs:
     s3_prefix: str = "s2cs"
     poll_interval_s: int = 5
     max_concurrent_tasks: int = 8
+    stage_workers: int = 4
 
 
 def _minio(args: IngestMilvusArgs) -> Minio:
@@ -163,6 +168,70 @@ def _stage_and_upload(table: pa.Table, kind: str, shard_name: str,
     return s3_path
 
 
+def _stage_shards(
+    shards: list[Path],
+    kind: str,
+    convert: Callable[[Path], pa.Table],
+    args: IngestMilvusArgs,
+    mc: Minio,
+) -> list[str]:
+    """Convert/compress/upload independent shards with bounded parallelism.
+
+    A completed MinIO object is immutable for a given ingest prefix and can be
+    reused after an interrupted staging run. MinIO only exposes an object after
+    ``fput_object`` completes, so listed objects are safe resume points.
+    """
+    paths: list[str | None] = [None] * len(shards)
+    object_prefix = f"{args.s3_prefix}/{kind}/"
+    existing = {
+        obj.object_name
+        for obj in mc.list_objects(
+            args.minio_bucket,
+            prefix=object_prefix,
+            recursive=True,
+        )
+    }
+    pending: list[tuple[int, Path]] = []
+    for index, shard in enumerate(shards):
+        path = f"{object_prefix}{shard.name}"
+        if path in existing:
+            paths[index] = path
+        else:
+            pending.append((index, shard))
+    if existing:
+        log.info(
+            "reusing %d / %d already staged %s shards",
+            len(shards) - len(pending),
+            len(shards),
+            kind,
+        )
+    if not pending:
+        return [path for path in paths if path is not None]
+
+    def stage(index: int, shard: Path) -> tuple[int, str, int]:
+        table = convert(shard)
+        path = _stage_and_upload(table, kind, shard.name, args, mc)
+        return index, path, table.num_rows
+
+    workers = max(1, min(args.stage_workers, len(pending)))
+    with ThreadPoolExecutor(max_workers=workers, thread_name_prefix=f"stage-{kind}") as pool:
+        futures = {pool.submit(stage, index, shard): shard for index, shard in pending}
+        completed = len(shards) - len(pending)
+        for future in as_completed(futures):
+            index, path, rows = future.result()
+            paths[index] = path
+            completed += 1
+            log.info(
+                "staged %s %d / %d: %s (%d rows)",
+                kind,
+                completed,
+                len(shards),
+                futures[future].name,
+                rows,
+            )
+    return [path for path in paths if path is not None]
+
+
 def _bulk_import(collection_name: str, s3_paths: list[str], args: IngestMilvusArgs) -> None:
     queue = list(s3_paths)
     in_flight: dict[int, str] = {}
@@ -187,9 +256,15 @@ def _bulk_import(collection_name: str, s3_paths: list[str], args: IngestMilvusAr
 
 
 def _ingest_papers(coll: Collection, args: IngestMilvusArgs, mc: Minio) -> None:
-    if coll.num_entities > 0:
-        log.info("papers collection already has %d entities; skipping insert", coll.num_entities)
+    existing = coll.num_entities
+    if existing == EXPECTED_PAPER_ROWS:
+        log.info("papers collection already has all %d entities; skipping insert", existing)
         return
+    if existing:
+        raise RuntimeError(
+            f"papers collection is partial ({existing} / {EXPECTED_PAPER_ROWS}); "
+            "drop and recreate it before retrying"
+        )
     con = duckdb.connect()
     meta = con.execute(f"""
         SELECT corpus_id,
@@ -203,35 +278,44 @@ def _ingest_papers(coll: Collection, args: IngestMilvusArgs, mc: Minio) -> None:
     log.info("loaded %d papers_meta rows", len(meta_by_id))
 
     shards = sorted(args.embeddings_paper_dir.glob("shard_*.parquet"))
-    log.info("staging %d paper shards", len(shards))
-    s3_paths: list[str] = []
-    for shard in shards:
-        tbl = _convert_paper_shard(shard, meta_by_id)
-        sp = _stage_and_upload(tbl, "papers", shard.name, args, mc)
-        s3_paths.append(sp)
-        log.info("  staged %s -> %s (%d rows)", shard.name, sp, tbl.num_rows)
+    log.info("staging %d paper shards with %d workers", len(shards), args.stage_workers)
+    s3_paths = _stage_shards(
+        shards,
+        "papers",
+        lambda shard: _convert_paper_shard(shard, meta_by_id),
+        args,
+        mc,
+    )
     log.info("paper staging complete; firing bulk_insert")
     _bulk_import(PAPERS_COLLECTION, s3_paths, args)
     coll.flush()
+    if coll.num_entities != EXPECTED_PAPER_ROWS:
+        raise RuntimeError(
+            f"papers entity count mismatch after import: {coll.num_entities} / {EXPECTED_PAPER_ROWS}"
+        )
     log.info("papers bulk_insert done, num_entities=%d", coll.num_entities)
 
 
 def _ingest_chunks(coll: Collection, args: IngestMilvusArgs, mc: Minio) -> None:
-    if coll.num_entities > 0:
-        log.info("chunks collection already has %d entities; skipping insert", coll.num_entities)
+    existing = coll.num_entities
+    if existing == EXPECTED_CHUNK_ROWS:
+        log.info("chunks collection already has all %d entities; skipping insert", existing)
         return
+    if existing:
+        raise RuntimeError(
+            f"chunks collection is partial ({existing} / {EXPECTED_CHUNK_ROWS}); "
+            "drop and recreate it before retrying"
+        )
     shards = sorted(args.embeddings_chunk_dir.glob("shard_*.parquet"))
-    log.info("staging %d chunk shards", len(shards))
-    s3_paths: list[str] = []
-    for i, shard in enumerate(shards, 1):
-        tbl = _convert_chunk_shard(shard)
-        sp = _stage_and_upload(tbl, "chunks", shard.name, args, mc)
-        s3_paths.append(sp)
-        if i % 20 == 0 or i == len(shards):
-            log.info("  staged %d / %d chunk shards", i, len(shards))
+    log.info("staging %d chunk shards with %d workers", len(shards), args.stage_workers)
+    s3_paths = _stage_shards(shards, "chunks", _convert_chunk_shard, args, mc)
     log.info("chunk staging complete; firing bulk_insert")
     _bulk_import(CHUNKS_COLLECTION, s3_paths, args)
     coll.flush()
+    if coll.num_entities != EXPECTED_CHUNK_ROWS:
+        raise RuntimeError(
+            f"chunks entity count mismatch after import: {coll.num_entities} / {EXPECTED_CHUNK_ROWS}"
+        )
     log.info("chunks bulk_insert done, num_entities=%d", coll.num_entities)
 
 

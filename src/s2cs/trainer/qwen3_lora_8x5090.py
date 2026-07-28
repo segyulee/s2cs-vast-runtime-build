@@ -746,9 +746,9 @@ def main(argv: Sequence[str] | None = None) -> int:
     os.environ["CUDA_VISIBLE_DEVICES"] = args.gpus
 
     errors = _check_canonical_data(root, profile.train_files)
+    errors.extend(_check_model_artifact(profile))
     if not args.dry_run:
         errors.extend(_check_packages())
-        errors.extend(_check_model_artifact(profile))
         if not args.skip_hardware_check:
             errors.extend(_check_hardware(profile.hardware.num_gpus, profile.hardware.use_shm))
     if not args.skip_runtime_service_check and not args.dry_run:
