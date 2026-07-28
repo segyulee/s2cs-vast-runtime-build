@@ -1,6 +1,6 @@
 {
   "image": "REGISTRY/s2cs-vast@sha256:REPLACE_WITH_PUSHED_DIGEST",
-  "disk": 500,
+  "disk": 700,
   "runtype": "ssh_direct",
   "label": "s2cs-value4k-8x5090",
   "env": "--shm-size=64g",

@@ -34,6 +34,7 @@
     "storage_usd_per_gb_month": 0.2,
     "bandwidth_usd_per_tb_down": 4.0,
     "bandwidth_usd_per_tb_up": 4.0,
-    "estimated_total_usd_per_hour_at_500_gb": 5.4722
+    "estimated_total_usd_per_hour_at_500_gb": 5.4722,
+    "estimated_total_usd_per_hour_at_700_gb": 5.5277
   }
 }

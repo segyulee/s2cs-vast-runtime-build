@@ -16,7 +16,7 @@
 | Milvus 최초 ingest와 검색 검증 | 연구실 서버 |
 | 학습 중 검색 | Vast 로컬 Milvus + BGE-M3 |
 | 학습 | Vast의 RTX 5090 8장 |
-| 디스크 | 500GB |
+| 디스크 | 700GB |
 | 체크포인트 | Vast 최신 2개 유지, 완성 직후 연구실로 비동기 전송 |
 | 장기 보관 | 연구실 서버가 authoritative copy |
 
@@ -35,7 +35,7 @@ flowchart LR
         EMB --> LDB --> SNAP
     end
 
-    subgraph VAST["선택한 Vast offer · 8×5090 · 500GB"]
+    subgraph VAST["선택한 Vast offer · 8×5090 · 700GB"]
         TRAIN["Qwen3-4B LoRA GRPO"]
         BGE["BGE-M3 batched server · GPU 0"]
         DB["Milvus 2.6.15 + MinIO + etcd"]
@@ -83,21 +83,21 @@ Hydra 학습 config를 바꾸지 않는다.
 | 신뢰도 | verified, 99.85877% |
 | 드라이버/CUDA 상한 | 575.51.03 / 12.9 |
 | compute 가격 | 약 $5.3333/h |
-| 500GB 포함 추정 | 약 $5.4722/h |
+| 700GB 포함 추정 | 약 $5.5277/h |
 
 8장 사이에 NVLink가 없으므로 TP=8로 한 모델을 가르는 구성은 사용하지
 않는다. rollout은 `TP=1` 복제본 8개, actor/ref는 `fsdp_size=2`의
 hybrid shard 그룹을 사용한다. 이 선택만 하드웨어 overlay이며 학습
 recipe의 고유값은 바꾸지 않는다.
 
-인스턴스를 연 직후 다음 검사가 이 사양과 500GB 볼륨, 32GiB 이상의
+인스턴스를 연 직후 다음 검사가 이 사양과 700GB 볼륨, 32GiB 이상의
 `/dev/shm`을 확인한다.
 
 ```bash
 python scripts/vast_preflight.py --hardware-only
 ```
 
-## 3. 500GB가 필요한 이유
+## 3. 실측 후 700GB로 올린 이유
 
 가장 큰 항목은 약 3,400만 chunk의 1024차원 float32 vector다.
 
@@ -106,13 +106,17 @@ python scripts/vast_preflight.py --hardware-only
 ```
 
 Milvus는 raw segment와 `HNSW(M=32, efConstruction=256)` index를 함께
-보관한다. paper dense/sparse index, DuckDB, citation graph, 모델
-11.78GiB, 최신 checkpoint 두 개, checkpoint 작성 중 임시 공간,
-compaction 여유도 필요하다.
+보관한다. 연구실에서 실제 34,091,607개 chunk를 적재하고 FP32 HNSW를
+생성해 보니, 영구 object와 94.84GiB DuckDB뿐 아니라 컬렉션 load 때
+생기는 로컬 index cache도 고려해야 했다. paper dense/sparse index,
+citation graph, 모델 11.78GiB, 최신 checkpoint 두 개, checkpoint 작성
+중 임시 공간과 compaction 여유까지 합치면 500GB는 안전하지 않다.
 
-500GB에는 원본 S2ORC와 완료된 embedding parquet를 상시 두지 않는다.
+700GB에도 원본 S2ORC와 완료된 embedding parquet를 상시 두지 않는다.
 Vast에서 cold snapshot 복원이 검증되면 전송 archive도 제거할 수 있다.
-학습 전 실제 사용량이 400GB를 넘으면 시작하지 말고 원인을 확인한다.
+학습 전 `/workspace` 여유가 80GiB 미만이면 시작하지 말고 원인을
+확인한다. 이 변경은 검색 index와 학습 config를 건드리지 않고 저장
+여유만 늘린 것이다.
 
 ## 4. 고정된 소프트웨어와 모델
 
@@ -350,7 +354,7 @@ python scripts/check_vast_offer.py
 ```
 
 1. 직전 검사에서 `ok=true`인 offer(또는 사용자가 선택한 대체 offer)를
-   500GB로 생성한다.
+   700GB로 생성한다.
 2. 미리 push한 image digest를 사용한다.
 3. launch mode는 `SSH`로 선택하고 on-start에 아래 한 줄을 넣는다.
 4. Docker options에 `--shm-size=64g`를 넣는다.
@@ -385,7 +389,7 @@ scripts/stream_milvus_snapshot.sh USER@HOST SSH_PORT \
 
 마지막 명령은 local archive를 checksum 검증한 뒤 SSH pipe에서 바로
 압축 해제한다. Vast에 `archive + 풀린 state` 두 벌을 동시에 저장하지
-않으므로 500GB 볼륨의 peak 사용량을 줄인다.
+않으므로 700GB 볼륨의 peak 사용량을 줄인다.
 
 Vast에서 runtime 환경을 만든다. 서비스는 loopback에만 bind한다.
 

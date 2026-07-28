@@ -29,6 +29,13 @@ def test_selected_offer_must_still_be_rentable():
     assert validate_offer(offer) == ["offer is no longer rentable"]
 
 
+def test_selected_offer_must_fit_planned_disk():
+    offer = _offer()
+    offer["disk_space"] = 699
+
+    assert validate_offer(offer) == ["host cannot allocate the planned 700 GB disk"]
+
+
 def test_alternatives_keep_only_drop_in_hardware_and_sort_by_total_price():
     cheap = {
         **_offer(),

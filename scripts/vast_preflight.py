@@ -17,6 +17,9 @@ EXPECTED_PAPER_ROWS = 1_117_706
 EXPECTED_SECTION_ROWS = 28_813_299
 EXPECTED_CHUNK_ROWS = 34_091_607
 EXPECTED_EDGE_ROWS = 752_801
+PLANNED_WORKSPACE_GB = 700
+MIN_WORKSPACE_GIB = 640
+MIN_FREE_WORKSPACE_GIB = 80
 
 
 @dataclass
@@ -77,10 +80,13 @@ def check_host(report: Report, workspace: Path) -> None:
             "used_gib": round(usage.used / 2**30, 1),
             "free_gib": round(usage.free / 2**30, 1),
         }
-        report.require(usage.total / 2**30 >= 450, "workspace volume is smaller than the planned 500 GB allocation")
         report.require(
-            usage.used / 2**30 < 400,
-            "workspace already uses 400 GiB or more; do not start training",
+            usage.total / 2**30 >= MIN_WORKSPACE_GIB,
+            f"workspace volume is smaller than the planned {PLANNED_WORKSPACE_GB} GB allocation",
+        )
+        report.require(
+            usage.free / 2**30 >= MIN_FREE_WORKSPACE_GIB,
+            f"workspace has less than {MIN_FREE_WORKSPACE_GIB} GiB free; do not start training",
         )
 
     shm = Path("/dev/shm")

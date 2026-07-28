@@ -8,7 +8,7 @@ import urllib.request
 
 OFFER_ID = 45_028_032
 SEARCH_URL = "https://console.vast.ai/api/v0/bundles/"
-DISK_GB = 500
+DISK_GB = 700
 
 
 def validate_offer(offer: dict) -> list[str]:
@@ -23,7 +23,10 @@ def validate_offer(offer: dict) -> list[str]:
         (offer.get("gpu_ram", 0) >= 32_000, "GPU memory is below 32,000 MiB"),
         (offer.get("cpu_cores_effective", 0) >= 128, "effective CPU count is below 128"),
         (offer.get("cpu_ram", 0) >= 700 * 1024, "host RAM is below 700 GiB"),
-        (offer.get("disk_space", 0) >= 500, "host cannot allocate the planned 500 GB disk"),
+        (
+            offer.get("disk_space", 0) >= DISK_GB,
+            f"host cannot allocate the planned {DISK_GB} GB disk",
+        ),
         (offer.get("reliability", 0) >= 0.99, "host reliability is below 99%"),
         (offer.get("compute_cap", 0) >= 1200, "GPU compute capability is below Blackwell SM120"),
     )
@@ -79,7 +82,7 @@ def alternative_offers(offers: list[dict], limit: int = 5) -> list[dict]:
             "inet_down_mbps": offer.get("inet_down"),
             "inet_up_mbps": offer.get("inet_up"),
             "disk_read_mb_s": offer.get("disk_bw"),
-            "estimated_usd_per_hour_with_500gb": _hourly_with_storage(offer),
+            f"estimated_usd_per_hour_with_{DISK_GB}gb": _hourly_with_storage(offer),
         }
         for offer in candidates[:limit]
     ]
@@ -111,7 +114,7 @@ def main() -> int:
         "disk_available_gb": offer.get("disk_space"),
         "reliability": offer.get("reliability"),
         "compute_usd_per_hour": offer.get("dph_base"),
-        "estimated_usd_per_hour_with_500gb": _hourly_with_storage(offer),
+        f"estimated_usd_per_hour_with_{DISK_GB}gb": _hourly_with_storage(offer),
         "errors": errors,
     }
     if errors:
