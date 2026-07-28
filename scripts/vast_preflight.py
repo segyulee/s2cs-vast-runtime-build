@@ -13,6 +13,10 @@ import urllib.request
 from dataclasses import dataclass, field
 from pathlib import Path
 
+EXPECTED_PAPER_ROWS = 1_117_706
+EXPECTED_CHUNK_ROWS = 34_091_607
+EXPECTED_EDGE_ROWS = 752_801
+
 
 @dataclass
 class Report:
@@ -148,15 +152,27 @@ def check_services(report: Report, embed_url: str, milvus_uri: str) -> None:
         report.require(PAPERS_COLLECTION in collections, "Milvus papers collection is missing")
         report.require(CHUNKS_COLLECTION in collections, "Milvus chunks collection is missing")
         details = {}
-        for name in (PAPERS_COLLECTION, CHUNKS_COLLECTION):
+        expected = {
+            PAPERS_COLLECTION: (EXPECTED_PAPER_ROWS, {"embedding", "sparse_embedding"}),
+            CHUNKS_COLLECTION: (EXPECTED_CHUNK_ROWS, {"embedding"}),
+        }
+        for name, (expected_entities, expected_indexes) in expected.items():
             if name not in collections:
                 continue
             collection = Collection(name)
+            actual_indexes = {index.field_name for index in collection.indexes}
             details[name] = {
                 "entities": collection.num_entities,
-                "indexes": [index.field_name for index in collection.indexes],
+                "indexes": sorted(actual_indexes),
             }
-            report.require(collection.num_entities > 0, f"Milvus {name} collection is empty")
+            report.require(
+                collection.num_entities == expected_entities,
+                f"Milvus {name} entity count is {collection.num_entities:,}; expected {expected_entities:,}",
+            )
+            report.require(
+                actual_indexes == expected_indexes,
+                f"Milvus {name} indexes are {sorted(actual_indexes)}; expected {sorted(expected_indexes)}",
+            )
             collection.load()
         report.checks["milvus"] = details
     except Exception as exc:
@@ -183,10 +199,24 @@ def check_corpus_files(report: Report, papers_db: Path, edges: Path) -> None:
         }
         report.checks["duckdb_tables"] = sorted(tables)
         report.require("papers_text" in tables, "papers DuckDB lacks papers_text")
-        edge_schema = duckdb.connect().execute(f"DESCRIBE SELECT * FROM read_parquet('{edges}')").fetchall()
+        if "papers_text" in tables:
+            paper_rows = connection.execute("SELECT COUNT(*) FROM papers_text").fetchone()[0]
+            report.checks["papers_text_rows"] = paper_rows
+            report.require(
+                paper_rows == EXPECTED_PAPER_ROWS,
+                f"papers_text has {paper_rows:,} rows; expected {EXPECTED_PAPER_ROWS:,}",
+            )
+        edge_connection = duckdb.connect()
+        edge_schema = edge_connection.execute(f"DESCRIBE SELECT * FROM read_parquet('{edges}')").fetchall()
         edge_columns = {row[0] for row in edge_schema}
         report.checks["edge_columns"] = sorted(edge_columns)
         report.require({"src", "dst"} <= edge_columns, "edges parquet lacks src/dst columns")
+        edge_rows = edge_connection.execute(f"SELECT COUNT(*) FROM read_parquet('{edges}')").fetchone()[0]
+        report.checks["edge_rows"] = edge_rows
+        report.require(
+            edge_rows == EXPECTED_EDGE_ROWS,
+            f"edges parquet has {edge_rows:,} rows; expected {EXPECTED_EDGE_ROWS:,}",
+        )
     except Exception as exc:
         report.errors.append(f"corpus schema check failed: {type(exc).__name__}: {exc}")
 

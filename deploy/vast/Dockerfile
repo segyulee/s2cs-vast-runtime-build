@@ -56,7 +56,8 @@ RUN uv sync --frozen --no-install-project --python 3.12 --group dev --group trai
 COPY . .
 RUN uv sync --frozen --python 3.12 --group dev --group trainer \
     && src/s2cs/trainer/vendor_setup.sh \
-    && python -m compileall -q src scripts
+    && python -m compileall -q -x '/trainer/vendor/' src scripts \
+    && python -m compileall -q src/s2cs/trainer/vendor/verl_patched/verl
 
 COPY deploy/vast/supervisord.conf /etc/supervisor/conf.d/s2cs.conf
 RUN chmod 0755 deploy/vast/entrypoint.sh deploy/vast/onstart.sh deploy/vast/bin/*.sh \
