@@ -153,8 +153,8 @@ For a container, allocate at least 10 GiB of `/dev/shm`; otherwise pass
 `--no-use-shm`. `--skip-runtime-service-check` is only for isolated diagnostics;
 it is not a valid canonical value4k run mode.
 
-The Korean deployment and operations checklist for Vast.ai offer `45028032`
-(8× RTX 5090) is in
+The Korean deployment and operations checklist for the baseline Vast.ai offer
+`45028032` or a revalidated equivalent (8× RTX 5090) is in
 [`docs/vast_8x5090_runbook.ko.md`](docs/vast_8x5090_runbook.ko.md).
 
 ### Working with coding agents

@@ -18,7 +18,7 @@ for directory in etcd minio milvus; do
   fi
 done
 
-for port in 2379 9000 19530; do
+for port in 2379 2380 9000 9001 19530 9091; do
   if timeout 1 bash -c "exec 3<>/dev/tcp/127.0.0.1/${port}" >/dev/null 2>&1; then
     echo "a service still responds on port ${port}; stop the lab stack first" >&2
     exit 65

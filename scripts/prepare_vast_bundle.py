@@ -20,6 +20,10 @@ _MODEL_DIRS = (
     "bge-m3-5617a9f6",
 )
 _METADATA_FILES = ("papers.duckdb", "edges.parquet", "papers_meta.parquet")
+_CORPUS_REPOSITORY = "AlgorithmicResearchGroup/s2orc-cs-enriched"
+_CORPUS_REVISION = "062f13fc37490221eac1ab6770e5adb0899819c4"
+_BGE_REPOSITORY = "BAAI/bge-m3"
+_BGE_REVISION = "5617a9f61b028005a4858fdac845db406aefb181"
 
 
 def sha256(path: Path) -> str:
@@ -67,6 +71,21 @@ def _archive_source(repo: Path, staging: Path) -> dict[str, object]:
     archive = staging / "source" / "scholar-search-rl.tar.zst"
     archive.parent.mkdir(parents=True, exist_ok=True)
     temporary = archive.with_suffix(".tmp")
+    source_files = subprocess.run(
+        [
+            "git",
+            "-C",
+            str(repo),
+            "ls-files",
+            "-co",
+            "--exclude-standard",
+            "-z",
+        ],
+        check=True,
+        capture_output=True,
+    ).stdout
+    if not source_files:
+        raise RuntimeError(f"Git returned no source files for archive: {repo}")
     command = [
         "tar",
         "--zstd",
@@ -74,19 +93,12 @@ def _archive_source(repo: Path, staging: Path) -> dict[str, object]:
         "--file",
         str(temporary),
         "--directory",
-        str(repo.parent),
-        "--exclude=scholar-search-rl/.git",
-        "--exclude=scholar-search-rl/.env",
-        "--exclude=scholar-search-rl/.venv",
-        "--exclude=scholar-search-rl/data",
-        "--exclude=scholar-search-rl/checkpoints",
-        "--exclude=scholar-search-rl/logs",
-        "--exclude=scholar-search-rl/src/s2cs/trainer/vendor",
-        "--exclude=__pycache__",
-        "--exclude=*.pyc",
-        "scholar-search-rl",
+        str(repo),
+        "--null",
+        "--files-from=-",
+        "--transform=s,^,scholar-search-rl/,",
     ]
-    subprocess.run(command, check=True)
+    subprocess.run(command, input=source_files, check=True)
     os.replace(temporary, archive)
     return _record(archive, staging)
 
@@ -160,6 +172,11 @@ def build_parser() -> argparse.ArgumentParser:
         type=Path,
         help="default: STAGING_ROOT/milvus-cold-snapshot.tar.zst",
     )
+    parser.add_argument(
+        "--offer-id",
+        type=int,
+        help="optional Vast offer selected at upload time; omit while the bundle is offer-independent",
+    )
     return parser
 
 
@@ -177,12 +194,23 @@ def main() -> int:
 
     manifest = {
         "schema_version": 1,
-        "vast_offer_id": 45_028_032,
+        "vast_offer_id": args.offer_id,
         "source": _archive_source(repo, staging),
         "canonical_data": _copy_canonical(repo, staging),
         "models": _model_records(staging),
         "corpus": {
             "status": "preingested",
+            "source": {
+                "repository": _CORPUS_REPOSITORY,
+                "revision": _CORPUS_REVISION,
+            },
+            "embedding": {
+                "model": _BGE_REPOSITORY,
+                "revision": _BGE_REVISION,
+                "dimension": 1_024,
+                "papers": {"rows": 1_117_706, "shards": 23, "learned_sparse": True},
+                "chunks": {"rows": 34_091_607, "shards": 171, "learned_sparse": False},
+            },
             "metadata": _corpus_records(processed),
             "milvus_snapshot": _snapshot_record(snapshot),
             "embedding_parquet_transfer_required": False,

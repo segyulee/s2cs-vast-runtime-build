@@ -1,7 +1,7 @@
 # Vast.ai 8× RTX 5090 학습 실행서
 
 작성 기준일: 2026-07-28  
-대상 offer: `45028032`
+기준 offer: `45028032` (결제 직전 가용한 동급 8×5090 offer로 교체 가능)
 
 이 문서는 코퍼스 임베딩과 Milvus ingest를 연구실 서버에서 끝낸 뒤,
 검색 런타임과 Qwen3-4B LoRA GRPO 학습을 하나의 Vast.ai 인스턴스에서
@@ -35,7 +35,7 @@ flowchart LR
         EMB --> LDB --> SNAP
     end
 
-    subgraph VAST["Vast offer 45028032 · 8×5090 · 500GB"]
+    subgraph VAST["선택한 Vast offer · 8×5090 · 500GB"]
         TRAIN["Qwen3-4B LoRA GRPO"]
         BGE["BGE-M3 batched server · GPU 0"]
         DB["Milvus 2.6.15 + MinIO + etcd"]
@@ -205,7 +205,13 @@ LoRA만 의도적 알고리즘 변경이다.
 
 ```text
 rank=32, alpha=32, target_modules=all-linear
+SGLang load_format=safetensors
 ```
+
+`safetensors`는 고정 revision base model을 먼저 읽은 뒤 merge된 LoRA
+weight를 SGLang에 동기화하기 위한 필수 runtime 설정이다. 기존
+full-parameter run의 `dummy` load를 그대로 쓰면 LoRA sync guard가 첫
+rollout 전에 실행을 중단한다.
 
 SEAL 여부는 자동 선택하지 않는다.
 
@@ -244,6 +250,8 @@ python scripts/tree_manifest.py create data/processed \
 현재 연구실 canonical 결과:
 
 ```text
+corpus revision: 062f13fc37490221eac1ab6770e5adb0899819c4
+BGE-M3 revision: 5617a9f61b028005a4858fdac845db406aefb181
 paper embedding: 23 shards, 1,117,706 rows, 1,024-d dense + learned sparse
 chunk embedding: 171 shards, 34,091,607 rows, 1,024-d dense
 papers_meta: 1,117,706 rows
@@ -307,6 +315,11 @@ scripts/pack_milvus_cold_snapshot.sh \
 python scripts/prepare_vast_bundle.py
 ```
 
+이 시점의 bundle은 offer와 무관하게 만든다. `artifact-index.json`의
+`vast_offer_id`는 `null`이며, 결제할 offer를 확정한 뒤 기록할 필요가
+있을 때만 `--offer-id 실제_ID`로 다시 생성한다. 학습 launcher에도 같은
+`--offer-id`를 주면 launch manifest에 남지만 Hydra config는 변하지 않는다.
+
 ### 7.5 runtime image build
 
 일반 Vast 인스턴스에서는 Docker-in-Docker를 쓰지 않는다. 한 container
@@ -336,7 +349,8 @@ workflow는 dependency cache를 사용하고, `verl`, `sglang`, `peft`,
 python scripts/check_vast_offer.py
 ```
 
-1. offer `45028032`을 500GB로 생성한다.
+1. 직전 검사에서 `ok=true`인 offer(또는 사용자가 선택한 대체 offer)를
+   500GB로 생성한다.
 2. 미리 push한 image digest를 사용한다.
 3. launch mode는 `SSH`로 선택하고 on-start에 아래 한 줄을 넣는다.
 4. Docker options에 `--shm-size=64g`를 넣는다.
@@ -394,6 +408,8 @@ JUDGE_BASE_URL=https://openrouter.ai/api/v1
 JUDGE_MODEL=openai/gpt-oss-120b
 JUDGE_API_KEY=REDACTED
 JUDGE_MAX_CONCURRENCY=16
+WANDB_API_KEY=REDACTED
+# API key를 쓰지 않을 때: WANDB_MODE=offline
 ```
 
 stream 복원이 만든 `.initialized` marker를 확인한 뒤 서비스를 시작한다.

@@ -6,8 +6,8 @@
 ## 결론
 
 5090으로 옮기면서 바뀌면 안 되는 기존 실험 의미는 그대로 유지했다.
-legacy launcher가 명시한 65개 key를 기계적으로 비교한 결과는 다음과
-같다.
+legacy launcher가 명시한 65개 key를 canonical model ID를 사용하는
+학습 의미 프로필과 기계적으로 비교한 결과는 다음과 같다.
 
 - 같은 값: 55개
 - 누락: 0개
@@ -19,6 +19,13 @@ legacy launcher가 명시한 65개 key를 기계적으로 비교한 결과는 �
 `NGPU` 표현을 확정값 `8`로 바꾼 것 1개다. LoRA는 기존 full-parameter
 학습에서 의도적으로 추가한 유일한 알고리즘 변경이다.
 
+실제 canonical dry-run은 Hugging Face model ID 대신 고정 revision을
+미리 받은 로컬 디렉터리를 `actor_rollout_ref.model.path`에 넣는다.
+따라서 최종 실행 문자열 자체를 비교하면 같은 값 54개, 누락 0개,
+차이 11개다. 늘어난 1개는 모델 내용이 아니라 아래 표에 명시한
+artifact 위치 차이다. model manifest가 repository와 revision을 모두
+검사하므로 임의의 다른 모델로 바뀔 수 없다.
+
 SEAL은 임의로 결정하지 않는다. 실행자가 `0.02` 또는 `0.0`을 명시하지
 않으면 launcher가 실행을 거부한다.
 
@@ -29,11 +36,13 @@ SEAL은 임의로 결정하지 않는다. 실행자가 `0.02` 또는 `0.0`을 �
 | legacy launcher | `scholar-search-main/slurm/trainer_verl_value4k.sh` |
 | legacy launcher SHA-256 | `043776bbeb91523037f292304a3d47232a0445ed41671a032988434771394de8` |
 | legacy LiteResearcher commit | `a44a2c1d0c55c15cb617eb4bacf2a1658ee59d70` |
+| legacy stage config SHA-256 | `b17ce8db5e8b89a5b85701eece354e4ec354c0575f60297589871d1a558a38f9` |
+| legacy generated PPO config SHA-256 | `1558343e0126e7713eb59113866aaa4f9ddde2e78d9084fc060f6ebaa7fc60d1` |
 | 현재 launcher | `src/s2cs/trainer/qwen3_lora_8x5090.py` |
-| 현재 launcher SHA-256 | `059401709986a99c7112354f86b7f0ef41c26d3fefebb189126834fec09d0b50` |
+| 현재 launcher SHA-256 | `40bccb15fbfdb89c9807baa673b1dae780b09bd5d9162c10c5ac87817adb3c71` |
 | canonical JSONL SHA-256 | `4f73bb307c8bf6c47953c5a39caa4aa60243c0b24376db9249260031fb02deb0` |
 | canonical parquet SHA-256 | `c716e9434eac18596ce87c90f09aeaa75d4160d29e29096043675fe380b2b46b` |
-| canonical dry-run SHA-256 | `6407a89a7c8cfa959f939265771b01760ccdaa26a7ffce3da23771fd4969196c` |
+| canonical dry-run SHA-256 | `561c296f593556fdc4a059c1638046fbcd3bfd5c0113920671b068d08b229f13` |
 
 현재 launcher hash는 이 문서 작성 시점의 값이다. launcher를 수정하면
 이 감사와 dry-run을 다시 수행하고 hash도 갱신해야 한다.
@@ -56,6 +65,11 @@ extra Hydra override가 위 계층의 key를 덮으려 하면 기본적으로 �
 
 `--offer-id`는 실제 Vast 계약 ID를 launch manifest에 남기는 운영
 메타데이터다. 어떤 값을 주어도 Hydra override 목록은 변하지 않는다.
+
+정확한 LiteResearcher commit에서 stage config를 Hydra로 compose한 뒤
+현재 110개 override를 전부 적용했다. strict key 미존재 0개였고,
+`max_turn_length`와 SGLang engine argument처럼 의도적으로 `+`/`++`를
+사용한 항목까지 포함한 전체 OmegaConf resolve도 성공했다.
 
 ## 고정된 legacy 학습 의미
 
@@ -110,7 +124,7 @@ legacy launcher가 stage config에 맡겼던 값도 현재 launcher에 명시적
 | actor | checkpoint contents `model,optimizer,extra` |
 | FSDP | parameter/optimizer offload off, forward prefetch off, ZeRO-2 off |
 | rollout | bf16, TP 1, DP 1, async SGLang |
-| rollout | dummy load, eager off, free cache on |
+| rollout | eager off, free cache on |
 | rollout | chunked prefill와 prefix cache on |
 | tool agent | max parallel calls 1, strict tokenization |
 | trainer | balance batch on, critic warmup 0, validation-before-train off |
@@ -118,10 +132,11 @@ legacy launcher가 stage config에 맡겼던 값도 현재 launcher에 명시적
 `critic.enable=false`는 GRPO에서 critic이 없는 기존 동작을 명시한 것이며
 학습 의미 변경이 아니다.
 
-## 10개 차이의 전수 설명
+## 10개 의미 프로필 차이와 1개 runtime artifact 차이의 전수 설명
 
 | key/항목 | legacy | 현재 | 분류 |
 | --- | --- | --- | --- |
+| `actor_rollout_ref.model.path` | `Qwen/Qwen3-4B-Thinking-2507` | 검증된 로컬 snapshot 절대 경로 | runtime artifact 위치 |
 | `data.train_files` | `$DATA` | canonical parquet 절대 경로 | artifact 위치 |
 | `data.val_files` | `$DATA` | train과 같은 canonical 절대 경로 | artifact 위치 |
 | tool config path | legacy `trainer_verl` 경로 | 현재 `configs/trainer` 경로 | 저장소 이동 |
@@ -147,7 +162,15 @@ lora_rank=32
 lora_alpha=32
 target_modules=all-linear
 learning_rate=legacy 1e-6
+rollout.load_format=safetensors
 ```
+
+마지막 항목은 optimizer나 sampling 변경이 아니다. legacy full-parameter
+run의 `dummy` load는 첫 전환 때 actor 전체 가중치를 rollout으로
+보냈지만, 현재 verl의 SGLang 경로는 native LoRA delta를 직접 받지
+못한다. 따라서 고정 revision base snapshot을 safetensors로 먼저 읽고,
+각 update 때 LoRA가 merge된 linear weight만 동기화한다. sync patch는
+`dummy`가 들어오면 첫 rollout 전에 명시적으로 실패하도록 되어 있다.
 
 하드웨어:
 

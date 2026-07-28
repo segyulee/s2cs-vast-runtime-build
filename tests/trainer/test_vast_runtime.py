@@ -36,6 +36,28 @@ def test_runtime_image_checks_trainer_modules_and_lora_sync_patch():
     for module in ("verl", "sglang", "peft", "transformers", "flash_attn", "flashinfer"):
         assert module in dockerfile
     assert "collect_merged_lora_params" in dockerfile
+    assert "test_seal_loss.py" in dockerfile
+    assert "test_s2cs_tool.py" in dockerfile
+
+
+def test_training_wrapper_does_not_require_git_metadata_in_the_image():
+    repo_root = Path(__file__).resolve().parents[2]
+    wrapper = (repo_root / "scripts/train_qwen3_4b_lora_8x5090.sh").read_text(
+        encoding="utf-8"
+    )
+
+    assert "BASH_SOURCE" in wrapper
+    assert "git rev-parse" not in wrapper
+
+
+def test_lab_metadata_uploader_does_not_require_jq():
+    repo_root = Path(__file__).resolve().parents[2]
+    uploader = (repo_root / "scripts/upload_vast_metadata.sh").read_text(
+        encoding="utf-8"
+    )
+
+    assert "python3 -" in uploader
+    assert "jq " not in uploader
 
 
 def test_image_workflow_verifies_anonymous_digest():

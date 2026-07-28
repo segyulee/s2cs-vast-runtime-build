@@ -58,6 +58,7 @@ RUN uv sync --frozen --python 3.12 --group dev --group trainer \
     && src/s2cs/trainer/vendor_setup.sh \
     && python -c "import importlib.util; required=('verl','sglang','peft','transformers','flash_attn','flashinfer'); missing=[name for name in required if importlib.util.find_spec(name) is None]; assert not missing, f'missing trainer modules: {missing}'" \
     && python -c "from verl.utils.fsdp_utils import collect_merged_lora_params; assert callable(collect_merged_lora_params)" \
+    && python -m pytest -q tests/trainer/test_seal_loss.py tests/trainer/test_s2cs_tool.py \
     && python -m compileall -q -x '/trainer/vendor/' src scripts \
     && python -m compileall -q src/s2cs/trainer/vendor/verl_patched/verl
 

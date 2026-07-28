@@ -14,6 +14,7 @@ from dataclasses import dataclass, field
 from pathlib import Path
 
 EXPECTED_PAPER_ROWS = 1_117_706
+EXPECTED_SECTION_ROWS = 28_813_299
 EXPECTED_CHUNK_ROWS = 34_091_607
 EXPECTED_EDGE_ROWS = 752_801
 
@@ -73,9 +74,14 @@ def check_host(report: Report, workspace: Path) -> None:
         report.checks["workspace"] = {
             "path": str(workspace),
             "total_gib": round(usage.total / 2**30, 1),
+            "used_gib": round(usage.used / 2**30, 1),
             "free_gib": round(usage.free / 2**30, 1),
         }
         report.require(usage.total / 2**30 >= 450, "workspace volume is smaller than the planned 500 GB allocation")
+        report.require(
+            usage.used / 2**30 < 400,
+            "workspace already uses 400 GiB or more; do not start training",
+        )
 
     shm = Path("/dev/shm")
     shm_gib = shutil.disk_usage(shm).total / 2**30 if shm.is_dir() else 0.0
@@ -153,26 +159,70 @@ def check_services(report: Report, embed_url: str, milvus_uri: str) -> None:
         report.require(CHUNKS_COLLECTION in collections, "Milvus chunks collection is missing")
         details = {}
         expected = {
-            PAPERS_COLLECTION: (EXPECTED_PAPER_ROWS, {"embedding", "sparse_embedding"}),
-            CHUNKS_COLLECTION: (EXPECTED_CHUNK_ROWS, {"embedding"}),
+            PAPERS_COLLECTION: (
+                EXPECTED_PAPER_ROWS,
+                {
+                    "embedding": {
+                        "index_type": "HNSW",
+                        "metric_type": "IP",
+                        "params": {"M": 32, "efConstruction": 256},
+                    },
+                    "sparse_embedding": {
+                        "index_type": "SPARSE_INVERTED_INDEX",
+                        "metric_type": "IP",
+                        "params": {},
+                    },
+                },
+            ),
+            CHUNKS_COLLECTION: (
+                EXPECTED_CHUNK_ROWS,
+                {
+                    "embedding": {
+                        "index_type": "HNSW",
+                        "metric_type": "IP",
+                        "params": {"M": 32, "efConstruction": 256},
+                    },
+                },
+            ),
         }
         for name, (expected_entities, expected_indexes) in expected.items():
             if name not in collections:
                 continue
             collection = Collection(name)
-            actual_indexes = {index.field_name for index in collection.indexes}
+            actual_indexes = {index.field_name: index.params for index in collection.indexes}
             details[name] = {
                 "entities": collection.num_entities,
-                "indexes": sorted(actual_indexes),
+                "indexes": actual_indexes,
             }
             report.require(
                 collection.num_entities == expected_entities,
                 f"Milvus {name} entity count is {collection.num_entities:,}; expected {expected_entities:,}",
             )
             report.require(
-                actual_indexes == expected_indexes,
-                f"Milvus {name} indexes are {sorted(actual_indexes)}; expected {sorted(expected_indexes)}",
+                set(actual_indexes) == set(expected_indexes),
+                f"Milvus {name} index fields are {sorted(actual_indexes)}; "
+                f"expected {sorted(expected_indexes)}",
             )
+            for field, contract in expected_indexes.items():
+                if field not in actual_indexes:
+                    continue
+                actual = actual_indexes[field]
+                report.require(
+                    actual.get("index_type") == contract["index_type"],
+                    f"Milvus {name}.{field} index type is {actual.get('index_type')}; "
+                    f"expected {contract['index_type']}",
+                )
+                report.require(
+                    actual.get("metric_type") == contract["metric_type"],
+                    f"Milvus {name}.{field} metric is {actual.get('metric_type')}; "
+                    f"expected {contract['metric_type']}",
+                )
+                actual_params = actual.get("params", {})
+                for key, value in contract["params"].items():
+                    report.require(
+                        int(actual_params.get(key, -1)) == value,
+                        f"Milvus {name}.{field} {key} is {actual_params.get(key)}; expected {value}",
+                    )
             collection.load()
         report.checks["milvus"] = details
     except Exception as exc:
@@ -198,7 +248,10 @@ def check_corpus_files(report: Report, papers_db: Path, edges: Path) -> None:
             ).fetchall()
         }
         report.checks["duckdb_tables"] = sorted(tables)
-        report.require("papers_text" in tables, "papers DuckDB lacks papers_text")
+        report.require(
+            {"papers_text", "papers_sections", "papers_meta"} <= tables,
+            "papers DuckDB lacks one of papers_text/papers_sections/papers_meta",
+        )
         if "papers_text" in tables:
             paper_rows = connection.execute("SELECT COUNT(*) FROM papers_text").fetchone()[0]
             report.checks["papers_text_rows"] = paper_rows
@@ -206,6 +259,31 @@ def check_corpus_files(report: Report, papers_db: Path, edges: Path) -> None:
                 paper_rows == EXPECTED_PAPER_ROWS,
                 f"papers_text has {paper_rows:,} rows; expected {EXPECTED_PAPER_ROWS:,}",
             )
+        if "papers_sections" in tables:
+            section_rows = connection.execute("SELECT COUNT(*) FROM papers_sections").fetchone()[0]
+            report.checks["papers_sections_rows"] = section_rows
+            report.require(
+                section_rows == EXPECTED_SECTION_ROWS,
+                f"papers_sections has {section_rows:,} rows; expected {EXPECTED_SECTION_ROWS:,}",
+            )
+        if "papers_meta" in tables:
+            meta_rows = connection.execute("SELECT COUNT(*) FROM papers_meta").fetchone()[0]
+            report.checks["papers_meta_rows"] = meta_rows
+            report.require(
+                meta_rows == EXPECTED_PAPER_ROWS,
+                f"papers_meta has {meta_rows:,} rows; expected {EXPECTED_PAPER_ROWS:,}",
+            )
+        schemas = {
+            row[0]
+            for row in connection.execute(
+                "SELECT schema_name FROM information_schema.schemata"
+            ).fetchall()
+        }
+        report.checks["duckdb_fts_schema"] = "fts_main_papers_text" in schemas
+        report.require(
+            "fts_main_papers_text" in schemas,
+            "papers DuckDB lacks the papers_text FTS index schema",
+        )
         edge_connection = duckdb.connect()
         edge_schema = edge_connection.execute(f"DESCRIBE SELECT * FROM read_parquet('{edges}')").fetchall()
         edge_columns = {row[0] for row in edge_schema}

@@ -1,7 +1,15 @@
 import hashlib
+import subprocess
 from pathlib import Path
 
-from scripts.prepare_vast_bundle import _corpus_records, _snapshot_record
+from scripts.prepare_vast_bundle import (
+    _BGE_REVISION,
+    _CORPUS_REVISION,
+    _archive_source,
+    _corpus_records,
+    _snapshot_record,
+    build_parser,
+)
 
 
 def test_corpus_and_snapshot_records_are_verified(tmp_path: Path):
@@ -25,3 +33,46 @@ def test_corpus_and_snapshot_records_are_verified(tmp_path: Path):
         "processed/papers_meta.parquet",
     ]
     assert _snapshot_record(snapshot)["sha256"] == digest
+
+
+def test_bundle_is_offer_independent_until_an_offer_is_selected():
+    parser = build_parser()
+
+    assert parser.parse_args([]).offer_id is None
+    assert parser.parse_args(["--offer-id", "45460795"]).offer_id == 45_460_795
+    assert _CORPUS_REVISION == "062f13fc37490221eac1ab6770e5adb0899819c4"
+    assert _BGE_REVISION == "5617a9f61b028005a4858fdac845db406aefb181"
+
+
+def test_source_archive_includes_dirty_source_but_excludes_gitignored_data(tmp_path: Path):
+    repo = tmp_path / "repo"
+    staging = tmp_path / "staging"
+    repo.mkdir()
+    subprocess.run(["git", "init", "-q", str(repo)], check=True)
+    (repo / ".gitignore").write_text("data/\n.env.*\n!.env.example\n", encoding="utf-8")
+    (repo / "tracked.py").write_text("tracked\n", encoding="utf-8")
+    (repo / "new.py").write_text("new\n", encoding="utf-8")
+    (repo / ".env.example").write_text("SAFE=\n", encoding="utf-8")
+    (repo / ".env.secret").write_text("SECRET=value\n", encoding="utf-8")
+    (repo / "data").mkdir()
+    (repo / "data" / "private.jsonl").write_text("private\n", encoding="utf-8")
+    subprocess.run(
+        ["git", "-C", str(repo), "add", ".gitignore", "tracked.py", ".env.example"],
+        check=True,
+    )
+
+    record = _archive_source(repo, staging)
+
+    archive = staging / record["path"]
+    listing = subprocess.run(
+        ["tar", "--zstd", "--list", "--file", str(archive)],
+        check=True,
+        capture_output=True,
+        text=True,
+    ).stdout.splitlines()
+    assert sorted(listing) == [
+        "scholar-search-rl/.env.example",
+        "scholar-search-rl/.gitignore",
+        "scholar-search-rl/new.py",
+        "scholar-search-rl/tracked.py",
+    ]

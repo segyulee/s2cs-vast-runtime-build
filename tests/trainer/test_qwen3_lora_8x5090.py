@@ -9,6 +9,7 @@ from s2cs.trainer.qwen3_lora_8x5090 import (
     LoraAdaptation,
     Qwen3LoraProfile,
     _check_model_artifact,
+    _check_runtime_services,
     _find_override_collisions,
 )
 
@@ -149,7 +150,7 @@ def test_profile_applies_only_explicit_lora_and_eight_gpu_overlays(tmp_path):
     assert "actor_rollout_ref.rollout.log_prob_max_token_len_per_gpu=65536" in overrides
     assert "actor_rollout_ref.ref.log_prob_max_token_len_per_gpu=65536" in overrides
     assert "++actor_rollout_ref.rollout.engine_kwargs.sglang.attention_backend=flashinfer" in overrides
-    assert "actor_rollout_ref.rollout.load_format=dummy" in overrides
+    assert "actor_rollout_ref.rollout.load_format=safetensors" in overrides
     assert "trainer.max_actor_ckpt_to_keep=2" in overrides
 
 
@@ -220,3 +221,29 @@ def test_extra_overrides_cannot_silently_replace_profile_values(tmp_path):
         "actor_rollout_ref.actor.optim.lr",
         "trainer.total_epochs",
     ]
+
+
+def test_wandb_logger_requires_noninteractive_auth(tmp_path, monkeypatch):
+    for key in (
+        "S2CS_MILVUS_URI",
+        "S2CS_PAPERS_DB",
+        "S2CS_EDGES_PATH",
+        "S2CS_MODEL",
+        "S2CS_EMBED_URL",
+        "JUDGE_BASE_URL",
+        "JUDGE_MODEL",
+        "JUDGE_API_KEY",
+    ):
+        monkeypatch.setenv(key, "placeholder")
+    monkeypatch.setenv("JUDGE_MODEL", "openai/gpt-oss-120b")
+    monkeypatch.delenv("WANDB_API_KEY", raising=False)
+    monkeypatch.delenv("WANDB_MODE", raising=False)
+
+    errors = _check_runtime_services(tmp_path, 8, ("console", "wandb"))
+    assert any("WANDB_API_KEY" in error for error in errors)
+
+    monkeypatch.setenv("WANDB_MODE", "offline")
+    assert not any(
+        "WANDB_API_KEY" in error
+        for error in _check_runtime_services(tmp_path, 8, ("console", "wandb"))
+    )

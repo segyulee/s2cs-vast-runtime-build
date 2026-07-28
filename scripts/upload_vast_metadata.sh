@@ -29,9 +29,18 @@ for file in "${files[@]}"; do
   local_hash=""
   if [[ -f "${artifact_index}" ]]; then
     local_hash="$(
-      jq --raw-output --arg path "processed/${file}" \
-        '.corpus.metadata[]? | select(.path == $path) | .sha256' \
-        "${artifact_index}"
+      python3 - "${artifact_index}" "processed/${file}" <<'PY'
+import json
+import sys
+
+manifest_path, wanted = sys.argv[1:]
+with open(manifest_path, encoding="utf-8") as handle:
+    manifest = json.load(handle)
+for item in manifest.get("corpus", {}).get("metadata", []):
+    if item.get("path") == wanted:
+        print(item.get("sha256", ""))
+        break
+PY
     )"
   fi
   if [[ ! "${local_hash}" =~ ^[0-9a-f]{64}$ ]]; then

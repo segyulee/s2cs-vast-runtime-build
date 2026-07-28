@@ -289,7 +289,9 @@ class Qwen3LoraProfile:
             f"actor_rollout_ref.rollout.max_model_len={recipe.max_model_len}",
             f"actor_rollout_ref.rollout.max_num_seqs={hardware.rollout_max_num_seqs}",
             (f"actor_rollout_ref.rollout.max_num_batched_tokens={hardware.rollout_max_num_batched_tokens}"),
-            "actor_rollout_ref.rollout.load_format=dummy",
+            # SGLang cannot consume native LoRA deltas in this verl revision.
+            # Load the pinned base snapshot once, then sync merged adapted weights.
+            "actor_rollout_ref.rollout.load_format=safetensors",
             "actor_rollout_ref.rollout.enforce_eager=false",
             "actor_rollout_ref.rollout.free_cache_engine=true",
             "actor_rollout_ref.rollout.multi_stage_wake_up=false",
@@ -429,7 +431,11 @@ def _check_model_artifact(profile: Qwen3LoraProfile) -> list[str]:
     return errors
 
 
-def _check_runtime_services(root: Path, rollout_replicas: int) -> list[str]:
+def _check_runtime_services(
+    root: Path,
+    rollout_replicas: int,
+    logger: Sequence[str] = (),
+) -> list[str]:
     errors: list[str] = []
     required = ("S2CS_MILVUS_URI", "S2CS_PAPERS_DB", "S2CS_EDGES_PATH", "S2CS_MODEL")
     for key in required:
@@ -454,10 +460,18 @@ def _check_runtime_services(root: Path, rollout_replicas: int) -> list[str]:
         errors.append("JUDGE_BASE_URL and JUDGE_MODEL are required for QA rewards")
     elif os.environ.get("JUDGE_MODEL") != "openai/gpt-oss-120b":
         errors.append("the canonical value4k recipe requires JUDGE_MODEL=openai/gpt-oss-120b")
+    if not os.environ.get("JUDGE_API_KEY"):
+        errors.append("JUDGE_API_KEY is required for the canonical QA judge")
     judge_url = os.environ.get("JUDGE_BASE_URL", "")
     rollout_ports = range(30_000, 30_000 + rollout_replicas)
     if any(f":{port}" in judge_url for port in rollout_ports):
         errors.append(f"JUDGE_BASE_URL conflicts with the SGLang rollout port range 30000-{29_999 + rollout_replicas}")
+    if "wandb" in logger:
+        wandb_mode = os.environ.get("WANDB_MODE", "").lower()
+        if not os.environ.get("WANDB_API_KEY") and wandb_mode not in {"offline", "disabled"}:
+            errors.append(
+                "logger includes wandb; set WANDB_API_KEY or explicitly set WANDB_MODE=offline/disabled"
+            )
     return errors
 
 
@@ -761,7 +775,13 @@ def main(argv: Sequence[str] | None = None) -> int:
         if not args.skip_hardware_check:
             errors.extend(_check_hardware(profile.hardware.num_gpus, profile.hardware.use_shm))
     if not args.skip_runtime_service_check and not args.dry_run:
-        errors.extend(_check_runtime_services(root, profile.hardware.num_gpus))
+        errors.extend(
+            _check_runtime_services(
+                root,
+                profile.hardware.num_gpus,
+                profile.logger,
+            )
+        )
     if errors:
         raise RuntimeError("preflight failed:\n" + "\n".join(f"- {error}" for error in errors))
 
