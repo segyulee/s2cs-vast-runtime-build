@@ -1,0 +1,17 @@
+.git
+.gitignore
+.env
+.venv
+__pycache__
+*.pyc
+.pytest_cache
+.ruff_cache
+data
+checkpoints
+logs
+models
+deploy/lab/.env
+deploy/lab/state
+*.tar.zst
+*.partial
+src/s2cs/trainer/vendor

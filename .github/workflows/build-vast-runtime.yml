@@ -1,0 +1,95 @@
+name: Build Vast runtime image
+
+on:
+  workflow_dispatch:
+    inputs:
+      tag:
+        description: GHCR image tag
+        required: true
+        default: 8x5090-20260728
+
+permissions:
+  contents: read
+  packages: write
+
+jobs:
+  build:
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Free runner disk space
+        run: |
+          sudo rm -rf /usr/local/lib/android /usr/share/dotnet /opt/ghc
+          df -h /
+
+      - uses: docker/setup-buildx-action@v3
+
+      - uses: docker/login-action@v3
+        with:
+          registry: ghcr.io
+          username: ${{ github.actor }}
+          password: ${{ secrets.GITHUB_TOKEN }}
+
+      - name: Read pinned build versions
+        id: versions
+        shell: bash
+        run: |
+          set -a
+          source deploy/vast/versions.env
+          set +a
+          {
+            echo "pytorch_image=${PYTORCH_IMAGE}"
+            echo "uv_version=${UV_VERSION}"
+            echo "milvus_version=${MILVUS_VERSION}"
+            echo "milvus_deb_sha256=${MILVUS_DEB_SHA256}"
+            echo "etcd_version=${ETCD_VERSION}"
+            echo "etcd_tarball_sha256=${ETCD_TARBALL_SHA256}"
+            echo "minio_release=${MINIO_RELEASE}"
+            echo "minio_binary_sha256=${MINIO_BINARY_SHA256}"
+          } >> "$GITHUB_OUTPUT"
+
+      - name: Build and push
+        id: build
+        uses: docker/build-push-action@v6
+        with:
+          context: .
+          file: deploy/vast/Dockerfile
+          push: true
+          tags: ghcr.io/${{ github.repository_owner }}/s2cs-vast:${{ inputs.tag }}
+          labels: |
+            org.opencontainers.image.source=https://github.com/${{ github.repository }}
+            org.opencontainers.image.revision=${{ github.sha }}
+          build-args: |
+            PYTORCH_IMAGE=${{ steps.versions.outputs.pytorch_image }}
+            UV_VERSION=${{ steps.versions.outputs.uv_version }}
+            MILVUS_VERSION=${{ steps.versions.outputs.milvus_version }}
+            MILVUS_DEB_SHA256=${{ steps.versions.outputs.milvus_deb_sha256 }}
+            ETCD_VERSION=${{ steps.versions.outputs.etcd_version }}
+            ETCD_TARBALL_SHA256=${{ steps.versions.outputs.etcd_tarball_sha256 }}
+            MINIO_RELEASE=${{ steps.versions.outputs.minio_release }}
+            MINIO_BINARY_SHA256=${{ steps.versions.outputs.minio_binary_sha256 }}
+
+      - name: Record immutable image
+        run: |
+          {
+            echo "image=ghcr.io/${{ github.repository_owner }}/s2cs-vast:${{ inputs.tag }}"
+            echo "digest=${{ steps.build.outputs.digest }}"
+          } | tee vast-image.txt
+
+      - name: Make the runtime image anonymously pullable by Vast
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          curl --fail --silent --show-error \
+            --request PATCH \
+            --header "Accept: application/vnd.github+json" \
+            --header "Authorization: Bearer ${GH_TOKEN}" \
+            --header "X-GitHub-Api-Version: 2022-11-28" \
+            https://api.github.com/user/packages/container/s2cs-vast \
+            --data '{"visibility":"public"}'
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: vast-image
+          path: vast-image.txt

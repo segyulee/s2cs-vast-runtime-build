@@ -1,0 +1,39 @@
+{
+  "captured_at": "2026-07-28T15:40:21+09:00",
+  "source": "POST https://console.vast.ai/api/v0/bundles/",
+  "offer_id": 45028032,
+  "rentable": true,
+  "verified": true,
+  "reliability": 0.9985877,
+  "gpu": {
+    "name": "RTX 5090",
+    "count": 8,
+    "memory_mib_each": 32607,
+    "compute_cap": 1200,
+    "pcie_generation": 5,
+    "pcie_lanes_each": 16,
+    "nvlink_bandwidth": 0
+  },
+  "host": {
+    "cpu_name": "AMD EPYC 9654 96-Core Processor",
+    "effective_cpu_count": 192,
+    "ram_mib": 773644,
+    "disk_available_gb_at_capture": 2125.5,
+    "disk_read_mb_s": 6308.0,
+    "inet_down_mb_s": 3222.6,
+    "inet_up_mb_s": 3670.2,
+    "static_ip": false,
+    "direct_port_count": 248
+  },
+  "software": {
+    "driver_version": "575.51.03",
+    "cuda_max_good": "12.9"
+  },
+  "price": {
+    "gpu_usd_per_hour": 5.3333,
+    "storage_usd_per_gb_month": 0.2,
+    "bandwidth_usd_per_tb_down": 4.0,
+    "bandwidth_usd_per_tb_up": 4.0,
+    "estimated_total_usd_per_hour_at_500_gb": 5.4722
+  }
+}

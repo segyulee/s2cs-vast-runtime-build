@@ -1,0 +1,84 @@
+--- a/verl/utils/fsdp_utils.py
++++ b/verl/utils/fsdp_utils.py
+@@ -666,6 +666,47 @@
+     return lora_params
+ 
+ 
++def collect_merged_lora_params(module: FSDP) -> OrderedDict:
++    """Materialize LoRA-merged target weights for a SGLang rollout.
++
++    verl 0.6 can send native LoRA tensors to vLLM, but its SGLang updater
++    ignores ``peft_config`` and therefore leaves rollout on the base policy.
++    SGLang requires merged weights. Only wrapped target layers are cloned;
++    embeddings and other unchanged base weights stay in the safetensors-loaded
++    rollout model.
++    """
++    merged_params = OrderedDict()
++    peft_model = getattr(module, "_fsdp_wrapped_module", module)
++    model = peft_model.base_model.model
++    active_adapters = getattr(peft_model, "active_adapters", ["default"])
++    if isinstance(active_adapters, str):
++        active_adapters = [active_adapters]
++
++    def collect():
++        with torch.no_grad():
++            for name, lora_module in model.named_modules():
++                if not hasattr(lora_module, "get_delta_weight"):
++                    continue
++                base_layer = lora_module.get_base_layer()
++                base_weight = base_layer.weight
++                if hasattr(base_weight, "full_tensor"):
++                    base_weight = base_weight.full_tensor()
++                merged_weight = base_weight.detach().clone()
++                for adapter_name in active_adapters:
++                    merged_weight.add_(lora_module.get_delta_weight(adapter_name))
++                # Keep the materialized tensor alive after the FSDP summon
++                # context exits. No in-place merge/unmerge touches actor weights,
++                # avoiding cumulative BF16 rounding drift across RL steps.
++                merged_params[f"{name}.weight"] = merged_weight
++
++    if fsdp_version(module) > 0:
++        with FSDP.summon_full_params(module, writeback=False):
++            collect()
++    else:
++        collect()
++    return merged_params
++
++
+ def replace_lora_wrapper(k, peft_config):
+     """Replace LoRA parameter keys with base layer equivalents.
+ 
+--- a/verl/workers/fsdp_workers.py
++++ b/verl/workers/fsdp_workers.py
+@@ -64,6 +64,7 @@
+     MixedPrecisionPolicy,
+     apply_fsdp2,
+     collect_lora_params,
++    collect_merged_lora_params,
+     fsdp2_load_full_state_dict,
+     fsdp_version,
+     get_fsdp_wrap_policy,
+@@ -646,11 +647,18 @@
+         peft_model = getattr(self.actor_module_fsdp, "_fsdp_wrapped_module", self.actor_module_fsdp)
+         if hasattr(peft_model, "peft_config"):  # LoRA
+             peft_config = peft_model.peft_config.get("default", None)
+-            params = collect_lora_params(
+-                module=self.actor_module_fsdp,
+-                layered_summon=self.config.rollout.get("layered_summon", False),
+-                base_sync_done=self.base_sync_done,
+-            )
++            if self.config.rollout.name == "sglang":
++                if not self.base_sync_done:
++                    raise ValueError("SGLang LoRA rollout requires rollout.load_format=safetensors")
++                # SGLang has no native delta update in this verl generation.
++                # Merge just the adapted linear weights before syncing.
++                params = collect_merged_lora_params(self.actor_module_fsdp)
++            else:
++                params = collect_lora_params(
++                    module=self.actor_module_fsdp,
++                    layered_summon=self.config.rollout.get("layered_summon", False),
++                    base_sync_done=self.base_sync_done,
++                )
+             if not self.base_sync_done:
+                 params = {replace_lora_wrapper(k, peft_config): v for k, v in params.items()}
+         else:

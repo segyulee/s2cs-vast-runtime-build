@@ -1,0 +1,250 @@
+#!/usr/bin/env python3
+"""Fail-fast validation for the selected 8×RTX 5090 Vast instance."""
+
+from __future__ import annotations
+
+import argparse
+import json
+import os
+import shutil
+import subprocess
+import sys
+import urllib.request
+from dataclasses import dataclass, field
+from pathlib import Path
+
+
+@dataclass
+class Report:
+    checks: dict[str, object] = field(default_factory=dict)
+    errors: list[str] = field(default_factory=list)
+
+    def require(self, condition: bool, message: str) -> None:
+        if not condition:
+            self.errors.append(message)
+
+
+def _ram_gib() -> float:
+    for line in Path("/proc/meminfo").read_text(encoding="utf-8").splitlines():
+        if line.startswith("MemTotal:"):
+            return int(line.split()[1]) / 1024**2
+    return 0.0
+
+
+def _gpu_inventory() -> list[dict[str, object]]:
+    output = subprocess.run(
+        [
+            "nvidia-smi",
+            "--query-gpu=index,name,memory.total,pci.bus_id",
+            "--format=csv,noheader,nounits",
+        ],
+        check=True,
+        capture_output=True,
+        text=True,
+    ).stdout
+    gpus = []
+    for line in output.splitlines():
+        index, name, memory_mib, bus_id = [value.strip() for value in line.split(",", 3)]
+        gpus.append(
+            {
+                "index": int(index),
+                "name": name,
+                "memory_gib": int(memory_mib) / 1024,
+                "pci_bus_id": bus_id,
+            }
+        )
+    return gpus
+
+
+def check_host(report: Report, workspace: Path) -> None:
+    report.checks["cpu_logical"] = os.cpu_count() or 0
+    report.checks["ram_gib"] = round(_ram_gib(), 1)
+    report.require((os.cpu_count() or 0) >= 128, "host has fewer than 128 logical CPUs")
+    report.require(_ram_gib() >= 700, "host has less than 700 GiB RAM")
+
+    if not workspace.is_dir():
+        report.errors.append(f"workspace does not exist: {workspace}")
+    else:
+        usage = shutil.disk_usage(workspace)
+        report.checks["workspace"] = {
+            "path": str(workspace),
+            "total_gib": round(usage.total / 2**30, 1),
+            "free_gib": round(usage.free / 2**30, 1),
+        }
+        report.require(usage.total / 2**30 >= 450, "workspace volume is smaller than the planned 500 GB allocation")
+
+    shm = Path("/dev/shm")
+    shm_gib = shutil.disk_usage(shm).total / 2**30 if shm.is_dir() else 0.0
+    report.checks["shm_gib"] = round(shm_gib, 1)
+    report.require(shm_gib >= 32, "/dev/shm is smaller than 32 GiB")
+
+    try:
+        gpus = _gpu_inventory()
+    except (FileNotFoundError, subprocess.CalledProcessError) as exc:
+        report.errors.append(f"nvidia-smi failed: {exc}")
+        return
+    report.checks["gpus"] = gpus
+    report.require(len(gpus) == 8, f"expected 8 visible GPUs, found {len(gpus)}")
+    report.require(all("5090" in str(gpu["name"]) for gpu in gpus), "not every visible GPU is an RTX 5090")
+    report.require(all(float(gpu["memory_gib"]) >= 29 for gpu in gpus), "a GPU has less than 29 GiB VRAM")
+    report.require(len({gpu["pci_bus_id"] for gpu in gpus}) == len(gpus), "GPU PCI bus IDs are not unique")
+
+
+def _json_request(url: str, payload: dict | None = None, timeout: float = 120) -> dict:
+    body = json.dumps(payload).encode() if payload is not None else None
+    request = urllib.request.Request(
+        url,
+        data=body,
+        headers={"Content-Type": "application/json"} if body is not None else {},
+        method="POST" if body is not None else "GET",
+    )
+    with urllib.request.urlopen(request, timeout=timeout) as response:
+        return json.loads(response.read())
+
+
+def check_fixed_artifacts(report: Report, repo: Path, models: Path) -> None:
+    from s2cs.trainer.qwen3_lora_8x5090 import _CANONICAL_PARQUET, _check_canonical_data
+
+    canonical_errors = _check_canonical_data(repo, repo / _CANONICAL_PARQUET)
+    report.errors.extend(canonical_errors)
+    report.checks["canonical_data"] = "ok" if not canonical_errors else "failed"
+
+    from scripts.prefetch_vast_models import MODELS, verify_manifest
+
+    model_results = {}
+    for model in MODELS:
+        target = models / model.directory
+        errors = verify_manifest(target)
+        model_results[model.role] = "ok" if not errors else errors
+        report.errors.extend(errors)
+    report.checks["models"] = model_results
+
+
+def check_services(report: Report, embed_url: str, milvus_uri: str) -> None:
+    try:
+        health = _json_request(f"{embed_url.rstrip('/')}/health", timeout=10)
+        report.checks["embed_health"] = health
+        report.require(health.get("status") == "ok", "BGE-M3 health response is not ok")
+        encoded = _json_request(
+            f"{embed_url.rstrip('/')}/encode",
+            {"texts": ["scientific literature retrieval"], "return_sparse": True},
+        )
+        report.require(len(encoded.get("dense", [[]])[0]) == 1024, "BGE-M3 dense vector dimension is not 1024")
+        report.require(bool(encoded.get("sparse", [{}])[0]), "BGE-M3 learned-sparse vector is empty")
+        report.checks["embed_probe"] = {
+            "dense_dim": len(encoded.get("dense", [[]])[0]),
+            "sparse_terms": len(encoded.get("sparse", [{}])[0]),
+        }
+    except Exception as exc:
+        report.errors.append(f"BGE-M3 service check failed: {type(exc).__name__}: {exc}")
+
+    try:
+        from pymilvus import Collection, utility
+
+        from s2cs.env.milvus_client import CHUNKS_COLLECTION, PAPERS_COLLECTION, MilvusEndpoint, connect
+
+        connect(MilvusEndpoint(uri=milvus_uri))
+        collections = set(utility.list_collections())
+        report.require(PAPERS_COLLECTION in collections, "Milvus papers collection is missing")
+        report.require(CHUNKS_COLLECTION in collections, "Milvus chunks collection is missing")
+        details = {}
+        for name in (PAPERS_COLLECTION, CHUNKS_COLLECTION):
+            if name not in collections:
+                continue
+            collection = Collection(name)
+            details[name] = {
+                "entities": collection.num_entities,
+                "indexes": [index.field_name for index in collection.indexes],
+            }
+            report.require(collection.num_entities > 0, f"Milvus {name} collection is empty")
+            collection.load()
+        report.checks["milvus"] = details
+    except Exception as exc:
+        report.errors.append(f"Milvus check failed: {type(exc).__name__}: {exc}")
+
+
+def check_corpus_files(report: Report, papers_db: Path, edges: Path) -> None:
+    files_present = True
+    for name, path in (("papers_db", papers_db), ("edges", edges)):
+        report.checks[name] = str(path)
+        report.require(path.is_file(), f"{name} is missing: {path}")
+        files_present = files_present and path.is_file()
+    if not files_present:
+        return
+    try:
+        import duckdb
+
+        connection = duckdb.connect(str(papers_db), read_only=True)
+        tables = {
+            row[0]
+            for row in connection.execute(
+                "SELECT table_name FROM information_schema.tables WHERE table_schema='main'"
+            ).fetchall()
+        }
+        report.checks["duckdb_tables"] = sorted(tables)
+        report.require("papers_text" in tables, "papers DuckDB lacks papers_text")
+        edge_schema = duckdb.connect().execute(f"DESCRIBE SELECT * FROM read_parquet('{edges}')").fetchall()
+        edge_columns = {row[0] for row in edge_schema}
+        report.checks["edge_columns"] = sorted(edge_columns)
+        report.require({"src", "dst"} <= edge_columns, "edges parquet lacks src/dst columns")
+    except Exception as exc:
+        report.errors.append(f"corpus schema check failed: {type(exc).__name__}: {exc}")
+
+
+def smoke_tools(report: Report) -> None:
+    try:
+        from s2cs.env import build_tools
+
+        tools = build_tools()
+        papers = tools.search_papers("retrieval augmented generation", limit=3)
+        snippets = tools.search_snippets("retrieval augmented generation", limit=3)
+        report.require(bool(papers), "search_papers returned no results")
+        report.require(bool(snippets), "search_snippets returned no results")
+        if papers:
+            paper_id = papers[0].corpus_id
+            probes = {
+                "paper_info": tools.paper_info(paper_id),
+                "read_paper": tools.read_paper(paper_id, limit=5),
+                "find_in_paper": tools.find_in_paper(paper_id, "the", max_hits=1),
+                "list_references": tools.list_references(paper_id, limit=3),
+                "list_citations": tools.list_citations(paper_id, limit=3),
+                "find_similar": tools.find_similar(paper_id, limit=3),
+            }
+            report.checks["tool_smoke"] = {name: type(value).__name__ for name, value in probes.items()}
+    except Exception as exc:
+        report.errors.append(f"tool smoke test failed: {type(exc).__name__}: {exc}")
+
+
+def build_parser() -> argparse.ArgumentParser:
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("--workspace", type=Path, default=Path("/workspace"))
+    parser.add_argument("--repo", type=Path, default=Path("/workspace/scholar-search-rl"))
+    parser.add_argument("--models", type=Path, default=Path("/workspace/models"))
+    parser.add_argument("--papers-db", type=Path, default=Path("/workspace/data/processed/papers.duckdb"))
+    parser.add_argument("--edges", type=Path, default=Path("/workspace/data/processed/edges.parquet"))
+    parser.add_argument("--embed-url", default="http://127.0.0.1:8000")
+    parser.add_argument("--milvus-uri", default="http://127.0.0.1:19530")
+    parser.add_argument("--hardware-only", action="store_true")
+    parser.add_argument("--smoke-tools", action="store_true")
+    return parser
+
+
+def main() -> int:
+    args = build_parser().parse_args()
+    report = Report()
+    check_host(report, args.workspace)
+    if not args.hardware_only:
+        check_fixed_artifacts(report, args.repo, args.models)
+        check_corpus_files(report, args.papers_db, args.edges)
+        check_services(report, args.embed_url, args.milvus_uri)
+        if args.smoke_tools and not report.errors:
+            smoke_tools(report)
+    print(json.dumps({"ok": not report.errors, **report.__dict__}, ensure_ascii=False, indent=2, default=str))
+    return int(bool(report.errors))
+
+
+if __name__ == "__main__":
+    _ROOT = Path(__file__).resolve().parents[1]
+    sys.path.insert(0, str(_ROOT))
+    sys.path.insert(0, str(_ROOT / "src"))
+    raise SystemExit(main())
