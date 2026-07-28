@@ -51,6 +51,30 @@ def _record_external(path: Path, logical_path: str) -> dict[str, object]:
     }
 
 
+def _fresh_checksum_sidecar(path: Path) -> tuple[str, Path] | None:
+    candidates = (
+        Path(f"{path}.sha256"),
+        path.parent.parent / "manifest" / f"{path.name}.sha256",
+    )
+    for checksum in candidates:
+        if not checksum.is_file() or checksum.stat().st_mtime_ns < path.stat().st_mtime_ns:
+            continue
+        fields = checksum.read_text(encoding="utf-8").split()
+        if not fields:
+            continue
+        digest = fields[0].lower()
+        if len(digest) != 64:
+            continue
+        try:
+            int(digest, 16)
+        except ValueError:
+            continue
+        if len(fields) > 1 and Path(fields[-1].lstrip("*")).name != path.name:
+            continue
+        return digest, checksum
+    return None
+
+
 def _copy_canonical(repo: Path, staging: Path) -> list[dict[str, object]]:
     records = []
     for relative, expected_hash in _CANONICAL.items():
@@ -136,7 +160,20 @@ def _corpus_records(processed: Path) -> list[dict[str, object]]:
         path = processed / name
         if not path.is_file():
             raise FileNotFoundError(f"corpus metadata is missing: {path}")
-        records.append(_record_external(path, f"processed/{name}"))
+        sidecar = _fresh_checksum_sidecar(path)
+        if sidecar is None:
+            records.append(_record_external(path, f"processed/{name}"))
+            continue
+        digest, checksum = sidecar
+        records.append(
+            {
+                "path": f"processed/{name}",
+                "source": str(path),
+                "bytes": path.stat().st_size,
+                "sha256": digest,
+                "checksum_file": str(checksum),
+            }
+        )
     return records
 
 

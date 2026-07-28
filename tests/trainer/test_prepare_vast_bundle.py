@@ -35,6 +35,25 @@ def test_corpus_and_snapshot_records_are_verified(tmp_path: Path):
     assert _snapshot_record(snapshot)["sha256"] == digest
 
 
+def test_corpus_record_reuses_a_fresh_checksum_sidecar(tmp_path: Path):
+    processed = tmp_path / "processed"
+    processed.mkdir()
+    for name in ("papers.duckdb", "edges.parquet", "papers_meta.parquet"):
+        (processed / name).write_bytes(name.encode())
+    manifest = tmp_path / "manifest"
+    manifest.mkdir()
+    papers = processed / "papers.duckdb"
+    digest = hashlib.sha256(papers.read_bytes()).hexdigest()
+    sidecar = manifest / "papers.duckdb.sha256"
+    sidecar.write_text(f"{digest}  {papers}\n", encoding="utf-8")
+
+    records = _corpus_records(processed)
+
+    assert records[0]["sha256"] == digest
+    assert records[0]["checksum_file"] == str(sidecar)
+    assert "checksum_file" not in records[1]
+
+
 def test_bundle_is_offer_independent_until_an_offer_is_selected():
     parser = build_parser()
 
