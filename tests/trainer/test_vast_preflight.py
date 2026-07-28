@@ -5,6 +5,40 @@ import duckdb
 from scripts import vast_preflight
 
 
+def test_index_preflight_rejects_unindexed_rows():
+    complete = vast_preflight.Report()
+    vast_preflight._validate_index_progress(
+        complete,
+        "chunks",
+        "embedding",
+        10,
+        {
+            "total_rows": 10,
+            "indexed_rows": 10,
+            "pending_index_rows": 0,
+            "state": "Finished",
+        },
+    )
+    assert complete.errors == []
+
+    incomplete = vast_preflight.Report()
+    vast_preflight._validate_index_progress(
+        incomplete,
+        "chunks",
+        "embedding",
+        10,
+        {
+            "total_rows": 10,
+            "indexed_rows": 0,
+            "pending_index_rows": 10,
+            "state": "Finished",
+        },
+    )
+    assert incomplete.errors == [
+        "Milvus chunks.embedding index is incomplete: state=Finished, indexed=0, pending=10"
+    ]
+
+
 def test_corpus_preflight_requires_exact_row_counts(tmp_path: Path, monkeypatch):
     papers_db = tmp_path / "papers.duckdb"
     connection = duckdb.connect(str(papers_db))

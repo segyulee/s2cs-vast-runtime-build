@@ -112,6 +112,29 @@ def _json_request(url: str, payload: dict | None = None, timeout: float = 120) -
         return json.loads(response.read())
 
 
+def _validate_index_progress(
+    report: Report,
+    collection_name: str,
+    field_name: str,
+    expected_entities: int,
+    progress: dict[str, object],
+) -> None:
+    total_rows = int(progress.get("total_rows", -1))
+    indexed_rows = int(progress.get("indexed_rows", -1))
+    pending_rows = int(progress.get("pending_index_rows", -1))
+    state = str(progress.get("state", ""))
+    report.require(
+        total_rows == expected_entities,
+        f"Milvus {collection_name}.{field_name} index covers {total_rows:,} rows; "
+        f"expected {expected_entities:,}",
+    )
+    report.require(
+        indexed_rows == expected_entities and pending_rows == 0 and state == "Finished",
+        f"Milvus {collection_name}.{field_name} index is incomplete: "
+        f"state={state}, indexed={indexed_rows:,}, pending={pending_rows:,}",
+    )
+
+
 def check_fixed_artifacts(report: Report, repo: Path, models: Path) -> None:
     from s2cs.trainer.qwen3_lora_8x5090 import _CANONICAL_PARQUET, _check_canonical_data
 
@@ -193,6 +216,7 @@ def check_services(report: Report, embed_url: str, milvus_uri: str) -> None:
             details[name] = {
                 "entities": collection.num_entities,
                 "indexes": actual_indexes,
+                "index_progress": {},
             }
             report.require(
                 collection.num_entities == expected_entities,
@@ -223,6 +247,10 @@ def check_services(report: Report, embed_url: str, milvus_uri: str) -> None:
                         int(actual_params.get(key, -1)) == value,
                         f"Milvus {name}.{field} {key} is {actual_params.get(key)}; expected {value}",
                     )
+                index = next(index for index in collection.indexes if index.field_name == field)
+                progress = utility.index_building_progress(name, index_name=index.index_name)
+                details[name]["index_progress"][field] = progress
+                _validate_index_progress(report, name, field, expected_entities, progress)
             collection.load()
         report.checks["milvus"] = details
     except Exception as exc:
@@ -308,17 +336,28 @@ def smoke_tools(report: Report) -> None:
         snippets = tools.search_snippets("retrieval augmented generation", limit=3)
         report.require(bool(papers), "search_papers returned no results")
         report.require(bool(snippets), "search_snippets returned no results")
+        probes = {
+            "search_papers": papers,
+            "search_snippets": snippets,
+            "submit_answer": tools.submit_answer("preflight smoke test"),
+        }
         if papers:
             paper_id = papers[0].corpus_id
-            probes = {
-                "paper_info": tools.paper_info(paper_id),
-                "read_paper": tools.read_paper(paper_id, limit=5),
-                "find_in_paper": tools.find_in_paper(paper_id, "the", max_hits=1),
-                "list_references": tools.list_references(paper_id, limit=3),
-                "list_citations": tools.list_citations(paper_id, limit=3),
-                "find_similar": tools.find_similar(paper_id, limit=3),
-            }
-            report.checks["tool_smoke"] = {name: type(value).__name__ for name, value in probes.items()}
+            probes.update(
+                {
+                    "paper_info": tools.paper_info(paper_id),
+                    "read_paper": tools.read_paper(paper_id, limit=5),
+                    "find_in_paper": tools.find_in_paper(paper_id, "the", max_hits=1),
+                    "list_references": tools.list_references(paper_id, limit=3),
+                    "list_citations": tools.list_citations(paper_id, limit=3),
+                    "find_similar": tools.find_similar(paper_id, limit=3),
+                }
+            )
+        report.checks["tool_smoke"] = {name: type(value).__name__ for name, value in probes.items()}
+        report.require(
+            set(probes) == set(tools.keys()),
+            f"tool smoke covered {sorted(probes)}; expected all nine tools {sorted(tools.keys())}",
+        )
     except Exception as exc:
         report.errors.append(f"tool smoke test failed: {type(exc).__name__}: {exc}")
 
