@@ -26,9 +26,14 @@ for port in 2379 2380 9000 9001 19530 9091; do
 done
 
 temporary="${output}.partial"
-# The snapshot is hundreds of GiB before compression. Use all available CPU
-# cores at a moderate level so packing does not become the rental blocker.
-tar --use-compress-program='zstd -T0 -3' \
+zstd_threads="${S2CS_SNAPSHOT_ZSTD_THREADS:-8}"
+if [[ ! "${zstd_threads}" =~ ^[1-9][0-9]*$ ]]; then
+  echo "S2CS_SNAPSHOT_ZSTD_THREADS must be a positive integer" >&2
+  exit 64
+fi
+# Eight threads keep the shared lab server responsive. A dedicated machine can
+# opt in to more with S2CS_SNAPSHOT_ZSTD_THREADS.
+tar --use-compress-program="zstd -T${zstd_threads} -3" \
   --create --file "${temporary}" --directory "${state_root}" etcd minio milvus
 mv "${temporary}" "${output}"
 (
