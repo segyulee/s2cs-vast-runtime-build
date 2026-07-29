@@ -1,0 +1,10 @@
+--- a/examples/sglang_multiturn/config/google_search_browse_multiturn_grpo.yaml
++++ b/examples/sglang_multiturn/config/google_search_browse_multiturn_grpo.yaml
+@@ -1,6 +1,6 @@
+ hydra:
+   searchpath:
+-    - file://verl/trainer/config
++    - pkg://verl.trainer.config
+ 
+ defaults:
+   - ppo_trainer

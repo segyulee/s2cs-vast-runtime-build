@@ -131,6 +131,20 @@ def test_runtime_image_checks_trainer_modules_and_lora_sync_patch():
     assert "test_s2cs_tool.py" in dockerfile
 
 
+def test_runtime_image_composes_canonical_hydra_config_during_build():
+    repo_root = Path(__file__).resolve().parents[2]
+    dockerfile = (repo_root / "deploy/vast/Dockerfile").read_text(encoding="utf-8")
+    patch = (repo_root / "src/s2cs/trainer/patches/0015-hydra-package-config-searchpath.patch").read_text(
+        encoding="utf-8"
+    )
+
+    assert "-    - file://verl/trainer/config" in patch
+    assert "+    - pkg://verl.trainer.config" in patch
+    assert "python -m verl.trainer.main_ppo" in dockerfile
+    assert "--config-name=google_search_browse_multiturn_grpo" in dockerfile
+    assert "--cfg job >/dev/null" in dockerfile
+
+
 def test_milvus_private_libraries_are_not_exported_image_wide():
     repo_root = Path(__file__).resolve().parents[2]
     dockerfile = (repo_root / "deploy/vast/Dockerfile").read_text(encoding="utf-8")

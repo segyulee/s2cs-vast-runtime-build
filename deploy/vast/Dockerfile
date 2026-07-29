@@ -87,6 +87,10 @@ RUN --mount=type=cache,target=/root/.cache/uv \
     && python -c "import importlib.util; required=('boto3','verl','sglang','peft','transformers','flash_attn','flashinfer','hydra','torchdata','wandb','torchao','torch_memory_saver'); missing=[name for name in required if importlib.util.find_spec(name) is None]; assert not missing, f'missing trainer modules: {missing}'" \
     && python -c "from importlib.metadata import version; expected={'boto3':'1.40.61','peft':'0.17.1','sglang':'0.5.7','torch-memory-saver':'0.0.9','torchao':'0.15.0','hydra-core':'1.3.2','torchdata':'0.11.0','wandb':'0.23.1'}; actual={name:version(name) for name in expected}; assert actual == expected, (actual, expected)" \
     && python -c "from verl.utils.fsdp_utils import collect_merged_lora_params; assert callable(collect_merged_lora_params)" \
+    && python -m verl.trainer.main_ppo \
+        --config-path=/opt/scholar-search-rl/src/s2cs/trainer/vendor/verl_patched/examples/sglang_multiturn/config \
+        --config-name=google_search_browse_multiturn_grpo \
+        --cfg job >/dev/null \
     && python -m pytest -q \
         tests/agent/test_judge.py \
         tests/trainer/test_lora_sync_patch.py \

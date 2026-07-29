@@ -1,6 +1,7 @@
 from pathlib import Path
 
 import pytest
+from hydra import compose, initialize_config_dir
 
 from s2cs.trainer.qwen3_lora_4xpro6000 import (
     _PACKAGE_CONTRACT,
@@ -117,3 +118,22 @@ def test_package_contract_reports_version_drift(monkeypatch):
     )
 
     assert check_package_contract() == ["peft version is 0.0.0; expected 0.17.1"]
+
+
+def test_canonical_hydra_config_composes_outside_vendor_cwd(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+):
+    repo_root = Path(__file__).resolve().parents[2]
+    config_dir = repo_root / "src/s2cs/trainer/vendor/verl_patched/examples/sglang_multiturn/config"
+    assert config_dir.is_dir(), "run src/s2cs/trainer/vendor_setup.sh first"
+
+    monkeypatch.chdir(tmp_path)
+    with initialize_config_dir(version_base=None, config_dir=str(config_dir)):
+        config = compose(config_name="google_search_browse_multiturn_grpo")
+
+    assert config.data.train_batch_size == 512
+    assert config.actor_rollout_ref.actor.strategy == "fsdp"
+    assert config.actor_rollout_ref.model.path == "~/models/deepseek-llm-7b-chat"
+    assert config.actor_rollout_ref.rollout.name == "sglang_async"
+    assert config.critic.strategy == "fsdp"
