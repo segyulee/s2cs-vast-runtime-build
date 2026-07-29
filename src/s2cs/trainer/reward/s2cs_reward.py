@@ -230,36 +230,29 @@ def compute_score_batch(data_sources, solution_strs, ground_truths, extra_infos,
     results = _runtime().run(gather())
     methods = collections.Counter(r["method"] for r in results)
     mean = sum(r["score"] for r in results) / max(1, len(results))
-    sample = next((_extract_answer(s) for s in solution_strs), None)
     # parse failures (paper_set only): empty/no_answer => reward 0 for a formatting
     # reason, not a retrieval one. A high rate means the policy isn't emitting clean
     # bench JSON — diagnose that before concluding the agent can't find papers.
     n_parse_fail = sum(1 for r in results if r.get("parse") in ("empty", "no_answer"))
     log.warning(
-        "[s2cs_reward] n=%d methods=%s mean=%.3f parse_fail=%d | sample_answer=%r",
+        "[s2cs_reward] n=%d methods=%s mean=%.3f parse_fail=%d",
         len(results),
         dict(methods),
         mean,
         n_parse_fail,
-        (sample or "")[:160],
     )
-    _maybe_dump(solution_strs, ground_truths, extra_infos, results)
+    _maybe_dump(extra_infos, results)
     return results
 
 
-def _maybe_dump(solution_strs, ground_truths, extra_infos, results) -> None:
-    """Persist EVERY rollout of each training step as JSONL — one record per
-    sample, full transcript + score breakdown + gold. The dump loops over the
-    whole batch rather than a subsample,
-    so the FULL per-query reward distribution and every trajectory are
-    recoverable for analysis. A worst/best subsample silently censors the middle
-    of the distribution — exactly the population we most need to study.
+def _maybe_dump(extra_infos, results) -> None:
+    """Persist content-free per-sample reward metadata for each training step.
 
     S2CS_REWARD_DUMP is a DIRECTORY; one file per training step
-    (`step_{n:04d}.jsonl`). Always on (the s2cs convention: never discard
-    rollouts). Each line carries the per-sample `result` (score, method, parse,
-    recall_at_est, rank, n_pred), the question, gold, extracted answer and the
-    full `solution_str`; paper_set rows also carry est_total_relevant/relevance."""
+    (`step_{n:04d}.jsonl`). Each line retains the full reward distribution and
+    scoring breakdown, but deliberately excludes the question, gold answer,
+    extracted prediction, solution transcript, and paper identifiers. Those
+    values can enter the remote judge request and must never be logged."""
     global _DUMP_STEP
     dump_dir = os.environ.get("S2CS_REWARD_DUMP")
     if not dump_dir:
@@ -274,16 +267,9 @@ def _maybe_dump(solution_strs, ground_truths, extra_infos, results) -> None:
                 rec = {
                     "step": _DUMP_STEP,
                     "idx": i,
-                    "question": ei.get("question", ""),
                     "answer_type": ei.get("answer_type"),
                     "result": r,
-                    "extracted_answer": _extract_answer(solution_strs[i]),
-                    "gold": ground_truths[i],
-                    "solution_str": solution_strs[i],
                 }
-                if ei.get("answer_type") == "paper_set":
-                    rec["est_total_relevant"] = ei.get("est_total_relevant")
-                    rec["relevance"] = ei.get("relevance")
                 f.write(json.dumps(rec, ensure_ascii=False) + "\n")
     except OSError as e:
         log.warning("[s2cs_reward] dump failed: %s", e)

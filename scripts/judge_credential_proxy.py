@@ -118,6 +118,7 @@ class JudgeCredentialProxyHandler(BaseHTTPRequestHandler):
             headers=headers,
             method=self.command,
         )
+        upstream_error = False
         try:
             response = urllib.request.urlopen(
                 request,
@@ -125,6 +126,7 @@ class JudgeCredentialProxyHandler(BaseHTTPRequestHandler):
             )
         except urllib.error.HTTPError as exc:
             response = exc
+            upstream_error = True
         except (OSError, urllib.error.URLError):
             # Report only the exception class through the status code.  Exception
             # strings can include URLs and are intentionally not logged.
@@ -132,11 +134,25 @@ class JudgeCredentialProxyHandler(BaseHTTPRequestHandler):
             return
 
         with response:
-            payload = response.read()
+            upstream_payload = response.read()
+            if upstream_error:
+                # Upstream errors can reflect request content. Never forward that
+                # body to SDK exception strings, application logs, or reward traces.
+                payload = b'{"error":{"message":"upstream request failed","type":"upstream_error"}}\n'
+            else:
+                payload = upstream_payload
             self.send_response(response.status)
             for key, value in response.headers.items():
-                if key.lower() not in _HOP_BY_HOP_HEADERS:
+                lowered = key.lower()
+                safe_error_metadata = (
+                    lowered == "retry-after" or lowered.startswith("ratelimit-") or lowered.startswith("x-ratelimit-")
+                )
+                if (not upstream_error and lowered not in _HOP_BY_HOP_HEADERS) or (
+                    upstream_error and safe_error_metadata
+                ):
                     self.send_header(key, value)
+            if upstream_error:
+                self.send_header("Content-Type", "application/json")
             self.send_header("Content-Length", str(len(payload)))
             self.end_headers()
             self.wfile.write(payload)

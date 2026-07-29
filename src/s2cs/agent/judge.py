@@ -15,6 +15,19 @@ class Verdict:
     reasoning: str
 
 
+def _safe_api_error_summary(exc: openai.APIError) -> tuple[str, int | None, bool]:
+    """Return bounded metadata without rendering an SDK error body or message."""
+    error_type = type(exc).__name__[:80]
+    status_code = getattr(exc, "status_code", None)
+    if isinstance(status_code, bool) or not isinstance(status_code, int):
+        status_code = None
+    try:
+        request_id_present = bool(getattr(exc, "request_id", None))
+    except Exception:
+        request_id_present = False
+    return error_type, status_code, request_id_present
+
+
 JUDGE_PROMPT = """You are an evaluation assistant. Determine if the predicted answer is semantically equivalent to the labeled answer.
 
 Question: {question}
@@ -41,8 +54,21 @@ async def judge(
         # Transient HTTP errors (429/5xx/timeout) are retried by the client's
         # max_retries; if they still exhaust, don't crash the caller's rollout —
         # fall back to Incorrect, consistent with the JSON-failure path below.
-        log.warning("judge request failed after retries: %s; defaulting to Incorrect", exc)
-        return Verdict(verdict="Incorrect", reasoning=f"judge request error: {exc}")
+        error_type, status_code, request_id_present = _safe_api_error_summary(exc)
+        log.warning(
+            "judge request failed after retries: error_type=%s status_code=%s "
+            "request_id_present=%s; defaulting to Incorrect",
+            error_type,
+            status_code,
+            request_id_present,
+        )
+        return Verdict(
+            verdict="Incorrect",
+            reasoning=(
+                f"judge request error: error_type={error_type} "
+                f"status_code={status_code} request_id_present={request_id_present}"
+            ),
+        )
     if payload is None:
         log.warning("judge failed to produce JSON; defaulting to Incorrect")
         return Verdict(verdict="Incorrect", reasoning="judge JSON parse failure")

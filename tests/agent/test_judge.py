@@ -43,10 +43,27 @@ def test_judge_normalizes_unexpected_verdict_to_incorrect(fake_openai_client):
     assert v.verdict == "Incorrect"
 
 
-def test_judge_falls_back_to_incorrect_on_api_error(fake_openai_client):
-    fake_openai_client.chat.completions.create.side_effect = openai.APIError(
-        "rate limited", request=httpx.Request("POST", "http://x"), body=None
+def test_judge_falls_back_to_incorrect_on_api_error_without_logging_body(fake_openai_client, caplog):
+    marker = "S2CS_SENSITIVE_REQUEST_MARKER"
+    request_id = "request-id-must-not-be-rendered"
+    response = httpx.Response(
+        429,
+        request=httpx.Request("POST", "http://x"),
+        headers={"x-request-id": request_id},
+        json={"error": {"message": marker}},
     )
-    v = asyncio.run(judge("Q?", "x", "y", client=fake_openai_client, model="m"))
+    fake_openai_client.chat.completions.create.side_effect = openai.RateLimitError(
+        marker,
+        response=response,
+        body={"error": {"message": marker}},
+    )
+    with caplog.at_level("WARNING", logger="s2cs.agent.judge"):
+        v = asyncio.run(judge(marker, marker, marker, client=fake_openai_client, model="m"))
     assert v.verdict == "Incorrect"
     assert "error" in v.reasoning.lower()
+    assert "RateLimitError" in v.reasoning
+    assert "429" in v.reasoning
+    assert marker not in caplog.text
+    assert marker not in v.reasoning
+    assert request_id not in caplog.text
+    assert request_id not in v.reasoning

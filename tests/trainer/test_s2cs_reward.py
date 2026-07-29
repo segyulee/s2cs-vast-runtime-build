@@ -1,3 +1,5 @@
+import json
+
 from s2cs.agent.judge import Verdict
 from s2cs.trainer.reward import s2cs_reward
 
@@ -100,6 +102,42 @@ def test_compute_score_batch_mixed(monkeypatch):
     # qa+paper_set batch MUST share one key set or DataProto.chunk() asserts
     # ("key parse length 16 is not equal to batch size 32"). Regression guard.
     assert set(results[0]) == set(results[1]) == {"score", "method", "parse", "recall_at_est", "rank", "n_pred"}
+
+
+def test_reward_logs_and_traces_exclude_judge_request_content(monkeypatch, tmp_path, caplog):
+    question = "S2CS_SENSITIVE_QUESTION_MARKER"
+    gold = "S2CS_SENSITIVE_GOLD_MARKER"
+    answer = "S2CS_SENSITIVE_ANSWER_MARKER"
+    transcript = f"S2CS_SENSITIVE_TRANSCRIPT_MARKER <answer>{answer}</answer>"
+
+    async def fake_judge(_question, _gold, _prediction, *, client, model):
+        return Verdict(verdict="Correct", reasoning="")
+
+    monkeypatch.setattr(s2cs_reward, "judge", fake_judge)
+    monkeypatch.setattr(s2cs_reward, "_judge_client", lambda: ("client", "model"))
+    monkeypatch.setattr(s2cs_reward, "_DUMP_STEP", 0)
+    monkeypatch.setenv("S2CS_REWARD_DUMP", str(tmp_path))
+
+    with caplog.at_level("WARNING", logger="s2cs.trainer.reward.s2cs_reward"):
+        results = s2cs_reward.compute_score_batch(
+            data_sources=["s2cs_qa"],
+            solution_strs=[transcript],
+            ground_truths=[gold],
+            extra_infos=[{"answer_type": "qa", "question": question}],
+        )
+
+    trace_path = tmp_path / "step_0001.jsonl"
+    trace_text = trace_path.read_text()
+    trace = json.loads(trace_text)
+    assert trace == {
+        "step": 1,
+        "idx": 0,
+        "answer_type": "qa",
+        "result": results[0],
+    }
+    for marker in (question, gold, answer, transcript):
+        assert marker not in caplog.text
+        assert marker not in trace_text
 
 
 def test_compute_score_batch_rejects_misaligned_fields():

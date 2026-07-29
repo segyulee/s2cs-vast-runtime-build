@@ -61,11 +61,13 @@ RUN --mount=type=cache,target=/root/.cache/uv \
     && python -c "from importlib.metadata import version; expected={'boto3':'1.40.61','peft':'0.17.1','sglang':'0.5.7','torch-memory-saver':'0.0.9','torchao':'0.15.0','hydra-core':'1.3.2','torchdata':'0.11.0','wandb':'0.23.1'}; actual={name:version(name) for name in expected}; assert actual == expected, (actual, expected)" \
     && python -c "from verl.utils.fsdp_utils import collect_merged_lora_params; assert callable(collect_merged_lora_params)" \
     && python -m pytest -q \
+        tests/agent/test_judge.py \
         tests/trainer/test_lora_sync_patch.py \
         tests/trainer/test_judge_credential_proxy.py \
         tests/trainer/test_qwen3_lora_4xpro6000.py \
         tests/trainer/test_r2_checkpoints.py \
         tests/trainer/test_seal_loss.py \
+        tests/trainer/test_s2cs_reward.py \
         tests/trainer/test_s2cs_tool.py \
     && python -c "import inspect; from verl.utils.device import set_expandable_segments; assert 'S2CS_DISABLE_EXPANDABLE_SEGMENTS' in inspect.getsource(set_expandable_segments)" \
     && python -m compileall -q -x '/trainer/vendor/' src scripts \
