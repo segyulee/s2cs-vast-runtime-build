@@ -19,17 +19,35 @@ permissions:
   contents: read
   packages: write
 
+env:
+  PUBLISHED_IMAGE_BUILDER_COMMIT: 764a8a756eb084dfa2af2d36ee97345b84b50dcb
+  PUBLISHED_IMAGE_CONTEXT_TREE: 7c7d2eb5f44f7a79bc7858a8321d11dc919f204b
+
 jobs:
   build:
     runs-on: ubuntu-24.04
     steps:
       - uses: actions/checkout@v4
 
-      - name: Validate source provenance inputs
+      - name: Validate inputs and select build or verify-only mode
+        id: mode
         shell: bash
         run: |
+          set -euo pipefail
           [[ "${{ inputs.source_repository }}" =~ ^[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+$ ]]
           [[ "${{ inputs.source_commit }}" =~ ^[0-9a-f]{40}$ ]]
+          if [[ "${{ inputs.tag }}" =~ ^sha256:[0-9a-f]{64}$ ]]; then
+            test "${{ inputs.source_commit }}" = "${PUBLISHED_IMAGE_BUILDER_COMMIT}"
+            echo "verify_only=true" >> "${GITHUB_OUTPUT}"
+            echo "digest=${{ inputs.tag }}" >> "${GITHUB_OUTPUT}"
+          else
+            if [[ "${{ inputs.tag }}" == sha256:* ]]; then
+              echo "invalid sha256 digest input" >&2
+              exit 2
+            fi
+            [[ "${{ inputs.tag }}" =~ ^[A-Za-z0-9_][A-Za-z0-9_.-]{0,127}$ ]]
+            echo "verify_only=false" >> "${GITHUB_OUTPUT}"
+          fi
 
       - name: Free runner disk space
         run: |
@@ -37,8 +55,10 @@ jobs:
           df -h /
 
       - uses: docker/setup-buildx-action@v3
+        if: steps.mode.outputs.verify_only != 'true'
 
       - uses: docker/login-action@v3
+        if: steps.mode.outputs.verify_only != 'true'
         with:
           registry: ghcr.io
           username: ${{ github.actor }}
@@ -46,8 +66,10 @@ jobs:
 
       - name: Read pinned build versions
         id: versions
+        if: steps.mode.outputs.verify_only != 'true'
         shell: bash
         run: |
+          set -euo pipefail
           set -a
           source deploy/vast/versions.env
           set +a
@@ -64,6 +86,7 @@ jobs:
 
       - name: Build and push
         id: build
+        if: steps.mode.outputs.verify_only != 'true'
         uses: docker/build-push-action@v6
         with:
           context: .
@@ -85,19 +108,51 @@ jobs:
             MINIO_RELEASE=${{ steps.versions.outputs.minio_release }}
             MINIO_BINARY_SHA256=${{ steps.versions.outputs.minio_binary_sha256 }}
 
-      - name: Record immutable image
+      - name: Resolve immutable image
+        id: image
+        shell: bash
         run: |
+          set -euo pipefail
+          if [[ "${{ steps.mode.outputs.verify_only }}" == "true" ]]; then
+            digest="${{ steps.mode.outputs.digest }}"
+          else
+            digest="${{ steps.build.outputs.digest }}"
+          fi
+          [[ "${digest}" =~ ^sha256:[0-9a-f]{64}$ ]]
           {
-            echo "image=ghcr.io/${{ github.repository_owner }}/s2cs-vast:${{ inputs.tag }}"
-            echo "digest=${{ steps.build.outputs.digest }}"
+            echo "digest=${digest}"
+            echo "immutable=ghcr.io/${{ github.repository_owner }}/s2cs-vast@${digest}"
+          } >> "${GITHUB_OUTPUT}"
+
+      - name: Record immutable image
+        id: provenance
+        shell: bash
+        run: |
+          set -euo pipefail
+          if [[ "${{ steps.mode.outputs.verify_only }}" == "true" ]]; then
+            builder_commit="${PUBLISHED_IMAGE_BUILDER_COMMIT}"
+            context_tree="${PUBLISHED_IMAGE_CONTEXT_TREE}"
+          else
+            builder_commit="${GITHUB_SHA}"
+            context_tree="$(git rev-parse 'HEAD^{tree}')"
+          fi
+          {
+            echo "image=${{ steps.image.outputs.immutable }}"
+            echo "digest=${{ steps.image.outputs.digest }}"
             echo "source_repository=${{ inputs.source_repository }}"
             echo "source_commit=${{ inputs.source_commit }}"
-            echo "builder_commit=${{ github.sha }}"
-            echo "context_tree=$(git rev-parse 'HEAD^{tree}')"
+            echo "builder_commit=${builder_commit}"
+            echo "context_tree=${context_tree}"
           } | tee vast-image.txt
+          {
+            echo "builder_commit=${builder_commit}"
+            echo "context_tree=${context_tree}"
+          } >> "${GITHUB_OUTPUT}"
 
       - name: Verify Vast can pull the image anonymously
+        shell: bash
         run: |
+          set -euo pipefail
           token="$(
             curl --fail --silent --show-error \
               "https://ghcr.io/token?scope=repository:${{ github.repository_owner }}/s2cs-vast:pull" |
@@ -108,62 +163,44 @@ jobs:
             --dump-header "${headers}" \
             --output /dev/null \
             --header "Authorization: Bearer ${token}" \
-            --header "Accept: application/vnd.oci.image.index.v1+json" \
-            "https://ghcr.io/v2/${{ github.repository_owner }}/s2cs-vast/manifests/${{ inputs.tag }}"
+            --header "Accept: application/vnd.oci.image.index.v1+json, application/vnd.oci.image.manifest.v1+json, application/vnd.docker.distribution.manifest.list.v2+json, application/vnd.docker.distribution.manifest.v2+json" \
+            "https://ghcr.io/v2/${{ github.repository_owner }}/s2cs-vast/manifests/${{ steps.image.outputs.digest }}"
           anonymous_digest="$(
             awk 'tolower($1) == "docker-content-digest:" {gsub("\r", "", $2); print $2}' "${headers}"
           )"
-          test "${anonymous_digest}" = "${{ steps.build.outputs.digest }}"
+          test "${anonymous_digest}" = "${{ steps.image.outputs.digest }}"
 
-      - name: Verify OCI revision and CPU container smoke
+      - name: Verify OCI revision and bounded service readiness
+        id: smoke
+        shell: bash
         run: |
-          immutable="ghcr.io/${{ github.repository_owner }}/s2cs-vast@${{ steps.build.outputs.digest }}"
-          docker pull "${immutable}"
-          revision="$(docker image inspect "${immutable}" --format '{{ index .Config.Labels "org.opencontainers.image.revision" }}')"
-          test "${revision}" = "${{ inputs.source_commit }}"
-          docker run --rm --shm-size=1g --entrypoint /bin/bash "${immutable}" -lc '
-            set -euo pipefail
-            test -x /opt/scholar-search-rl/deploy/vast/entrypoint.sh
-            test -x /opt/scholar-search-rl/deploy/vast/bin/start-judge-proxy.sh
-            test -x /opt/scholar-search-rl/deploy/vast/bin/milvus_metrics_loopback_guard.py
-            command -v supervisorctl etcd minio milvus zstd
-            python -c "import boto3, hydra, peft, sglang, torch, torchao, torchdata, torch_memory_saver, verl, wandb"
+          set -euo pipefail
+          .github/scripts/verify-vast-runtime.sh \
+            "${{ steps.image.outputs.immutable }}" \
+            "${{ inputs.source_commit }}"
 
-            /opt/scholar-search-rl/deploy/vast/entrypoint.sh &
-            entrypoint_pid="$!"
-            cleanup() {
-              kill -TERM "${entrypoint_pid}" 2>/dev/null || true
-              wait "${entrypoint_pid}" 2>/dev/null || true
-            }
-            trap cleanup EXIT
-            for _ in {1..30}; do
-              if supervisorctl -s unix:///workspace/services/supervisor.sock status >/dev/null 2>&1; then
-                break
-              fi
-              sleep 1
-            done
-            supervisorctl -s unix:///workspace/services/supervisor.sock start etcd minio milvus
-            supervisorctl -s unix:///workspace/services/supervisor.sock status milvus |
-              grep -F "RUNNING"
-            curl --fail --silent --show-error http://127.0.0.1:9091/healthz >/dev/null
-
-            milvus_listeners="$(
-              lsof -nP -a -c milvus -iTCP -sTCP:LISTEN
-            )"
-            grep -F "127.0.0.1:19530" <<<"${milvus_listeners}"
-            if grep -Eq "(\\*:|0\\.0\\.0\\.0:|\\[::\\]:)" <<<"${milvus_listeners}"; then
-              echo "Milvus has a non-loopback listener" >&2
-              exit 1
-            fi
-            guard_listener="$(lsof -nP -iTCP:9091 -sTCP:LISTEN)"
-            grep -F "127.0.0.1:9091" <<<"${guard_listener}"
-            if grep -Eq "(\\*:|0\\.0\\.0\\.0:|\\[::\\]:)" <<<"${guard_listener}"; then
-              echo "Milvus management guard has a non-loopback listener" >&2
-              exit 1
-            fi
-          '
+      - name: Record published-image verification
+        if: always() && steps.image.outcome == 'success'
+        shell: bash
+        run: |
+          set -euo pipefail
+          {
+            echo "image=${{ steps.image.outputs.immutable }}"
+            echo "digest=${{ steps.image.outputs.digest }}"
+            echo "source_repository=${{ inputs.source_repository }}"
+            echo "source_commit=${{ inputs.source_commit }}"
+            echo "image_builder_commit=${{ steps.provenance.outputs.builder_commit }}"
+            echo "image_context_tree=${{ steps.provenance.outputs.context_tree }}"
+            echo "verifier_commit=${GITHUB_SHA}"
+            echo "verification_result=${{ steps.smoke.outcome }}"
+          } > vast-image-verification.txt
 
       - uses: actions/upload-artifact@v4
+        if: always() && steps.image.outcome == 'success'
         with:
-          name: vast-image
-          path: vast-image.txt
+          name: vast-image-verification
+          path: |
+            vast-image.txt
+            vast-image-verification.txt
+            vast-verification-diagnostics/
+          if-no-files-found: error
