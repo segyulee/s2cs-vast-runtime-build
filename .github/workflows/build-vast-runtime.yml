@@ -22,6 +22,8 @@ permissions:
 env:
   PUBLISHED_IMAGE_BUILDER_COMMIT: 764a8a756eb084dfa2af2d36ee97345b84b50dcb
   PUBLISHED_IMAGE_CONTEXT_TREE: 7c7d2eb5f44f7a79bc7858a8321d11dc919f204b
+  PUBLISHED_IMAGE_DIGEST: sha256:d079af855788db52a3dce80561ff3cd8662635450a877ebf4b2cbc1248673ced
+  PUBLISHED_IMAGE_SOURCE_REPOSITORY: segyulee/s2cs-vast-runtime-build
 
 jobs:
   build:
@@ -37,6 +39,8 @@ jobs:
           [[ "${{ inputs.source_repository }}" =~ ^[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+$ ]]
           [[ "${{ inputs.source_commit }}" =~ ^[0-9a-f]{40}$ ]]
           if [[ "${{ inputs.tag }}" =~ ^sha256:[0-9a-f]{64}$ ]]; then
+            test "${{ inputs.tag }}" = "${PUBLISHED_IMAGE_DIGEST}"
+            test "${{ inputs.source_repository }}" = "${PUBLISHED_IMAGE_SOURCE_REPOSITORY}"
             test "${{ inputs.source_commit }}" = "${PUBLISHED_IMAGE_BUILDER_COMMIT}"
             echo "verify_only=true" >> "${GITHUB_OUTPUT}"
             echo "digest=${{ inputs.tag }}" >> "${GITHUB_OUTPUT}"
@@ -177,10 +181,11 @@ jobs:
           set -euo pipefail
           .github/scripts/verify-vast-runtime.sh \
             "${{ steps.image.outputs.immutable }}" \
-            "${{ inputs.source_commit }}"
+            "${{ inputs.source_commit }}" \
+            "${{ inputs.source_repository }}"
 
       - name: Record published-image verification
-        if: always() && steps.image.outcome == 'success'
+        if: always() && steps.image.outcome == 'success' && steps.mode.outputs.verify_only == 'true'
         shell: bash
         run: |
           set -euo pipefail
@@ -195,8 +200,17 @@ jobs:
             echo "verification_result=${{ steps.smoke.outcome }}"
           } > vast-image-verification.txt
 
-      - uses: actions/upload-artifact@v4
-        if: always() && steps.image.outcome == 'success'
+      - name: Upload built-image record
+        if: steps.mode.outputs.verify_only != 'true'
+        uses: actions/upload-artifact@v4
+        with:
+          name: vast-image
+          path: vast-image.txt
+          if-no-files-found: error
+
+      - name: Upload published-image verification
+        if: always() && steps.image.outcome == 'success' && steps.mode.outputs.verify_only == 'true'
+        uses: actions/upload-artifact@v4
         with:
           name: vast-image-verification
           path: |

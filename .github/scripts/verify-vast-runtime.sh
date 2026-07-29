@@ -5,13 +5,38 @@ readonly SELF_PATH="$(realpath "${BASH_SOURCE[0]}")"
 readonly VERIFY_DIAGNOSTICS_DIR="${VERIFY_DIAGNOSTICS_DIR:-${PWD}/vast-verification-diagnostics}"
 
 usage() {
-  echo "usage: $0 IMAGE@sha256:DIGEST EXPECTED_SOURCE_COMMIT" >&2
+  echo "usage: $0 IMAGE@sha256:DIGEST EXPECTED_SOURCE_COMMIT EXPECTED_SOURCE_REPOSITORY" >&2
 }
 
 redact_diagnostics() {
   sed -E \
+    -e 's/(Authorization:[[:space:]]*Bearer)[[:space:]]+[^[:space:],;]+/\1 [REDACTED]/Ig' \
+    -e 's/("(access|secret|password|token|authorization|credential)[^"]*"[[:space:]]*:[[:space:]]*)"[^"]*"/\1"[REDACTED]"/Ig' \
     -e 's/((access|secret|password|token|authorization|credential)[A-Za-z0-9_. -]*[=:])[[:space:]]*[^[:space:],;]+/\1[REDACTED]/Ig' \
     -e 's#(https?://)[^/@[:space:]]+:[^/@[:space:]]+@#\1[REDACTED]@#g'
+}
+
+self_test_redaction() {
+  local redacted
+  redacted="$(
+    printf '%s\n' \
+      'Authorization: Bearer bearer-fixture-secret' \
+      '{"token":"json-fixture-secret"}' \
+      'AWS_SECRET_ACCESS_KEY=env-fixture-secret' \
+      'https://fixture-user:fixture-password@example.invalid/path' |
+      redact_diagnostics
+  )"
+  for fixture in \
+    bearer-fixture-secret \
+    json-fixture-secret \
+    env-fixture-secret \
+    fixture-user \
+    fixture-password; do
+    if grep -Fq "${fixture}" <<<"${redacted}"; then
+      echo "diagnostics redaction self-test failed" >&2
+      return 1
+    fi
+  done
 }
 
 collect_inside_diagnostics() {
@@ -258,7 +283,8 @@ verify_inside_container() {
 }
 
 verify_host() {
-  local expected_source_commit="$1" image="$2" revision
+  local expected_source_commit="$1" expected_source_repository="$2"
+  local image="$3" revision source_label
 
   if [[ ! "${image}" =~ ^ghcr\.io/[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+@sha256:[0-9a-f]{64}$ ]]; then
     echo "image must be an immutable GHCR sha256 reference" >&2
@@ -268,7 +294,12 @@ verify_host() {
     echo "expected source commit must be a full lowercase Git SHA" >&2
     return 2
   fi
+  if [[ ! "${expected_source_repository}" =~ ^[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+$ ]]; then
+    echo "expected source repository must be owner/name" >&2
+    return 2
+  fi
 
+  self_test_redaction
   mkdir -p "${VERIFY_DIAGNOSTICS_DIR}"
   docker pull "${image}"
   if ! docker image inspect "${image}" \
@@ -285,6 +316,14 @@ verify_host() {
     echo "OCI source revision does not match expected source commit" >&2
     return 1
   fi
+  source_label="$(
+    docker image inspect "${image}" \
+      --format '{{ index .Config.Labels "org.opencontainers.image.source" }}'
+  )"
+  if [[ "${source_label}" != "https://github.com/${expected_source_repository}" ]]; then
+    echo "OCI source label does not match expected source repository" >&2
+    return 1
+  fi
 
   docker run --rm --shm-size=1g \
     --entrypoint /bin/bash \
@@ -296,8 +335,10 @@ verify_host() {
 
 if [[ "${1:-}" == "--inside" ]]; then
   verify_inside_container
-elif [[ "$#" -eq 2 ]]; then
-  verify_host "$2" "$1"
+elif [[ "${1:-}" == "--self-test-redaction" && "$#" -eq 1 ]]; then
+  self_test_redaction
+elif [[ "$#" -eq 3 ]]; then
+  verify_host "$2" "$3" "$1"
 else
   usage
   exit 2
