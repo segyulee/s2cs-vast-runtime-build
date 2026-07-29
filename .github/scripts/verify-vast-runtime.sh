@@ -3,6 +3,7 @@ set -Eeuo pipefail
 
 readonly SELF_PATH="$(realpath "${BASH_SOURCE[0]}")"
 readonly VERIFY_DIAGNOSTICS_DIR="${VERIFY_DIAGNOSTICS_DIR:-${PWD}/vast-verification-diagnostics}"
+VERIFY_ENTRYPOINT_PID=""
 
 usage() {
   echo "usage: $0 IMAGE@sha256:DIGEST EXPECTED_SOURCE_COMMIT EXPECTED_SOURCE_REPOSITORY" >&2
@@ -212,7 +213,7 @@ PY
 }
 
 verify_inside_container() {
-  local deadline entrypoint_pid ready=0 supervisor_url
+  local deadline ready=0 supervisor_pid supervisor_url
   supervisor_url="unix:///workspace/services/supervisor.sock"
   mkdir -p "${VERIFY_DIAGNOSTICS_DIR}"
 
@@ -224,26 +225,31 @@ verify_inside_container() {
     'import boto3, hydra, peft, sglang, torch, torchao, torchdata, torch_memory_saver, verl, wandb'
 
   /opt/scholar-search-rl/deploy/vast/entrypoint.sh &
-  entrypoint_pid="$!"
+  VERIFY_ENTRYPOINT_PID="$!"
   cleanup() {
-    local exit_code=$?
+    local exit_code="$1"
     trap - EXIT
     if (( exit_code != 0 )); then
       collect_inside_diagnostics || true
     fi
-    kill -TERM "${entrypoint_pid}" 2>/dev/null || true
-    wait "${entrypoint_pid}" 2>/dev/null || true
+    if [[ -n "${VERIFY_ENTRYPOINT_PID}" ]]; then
+      kill -TERM "${VERIFY_ENTRYPOINT_PID}" 2>/dev/null || true
+      wait "${VERIFY_ENTRYPOINT_PID}" 2>/dev/null || true
+    fi
     exit "${exit_code}"
   }
-  trap cleanup EXIT
+  trap 'cleanup "$?"' EXIT
 
   deadline=$((SECONDS + 30))
   while (( SECONDS < deadline )); do
-    if ! kill -0 "${entrypoint_pid}" 2>/dev/null; then
+    if ! kill -0 "${VERIFY_ENTRYPOINT_PID}" 2>/dev/null; then
       echo "Vast entrypoint exited before Supervisor became ready" >&2
       return 1
     fi
-    if supervisorctl -s "${supervisor_url}" status >/dev/null 2>&1; then
+    supervisor_pid="$(
+      supervisorctl -s "${supervisor_url}" pid 2>/dev/null || true
+    )"
+    if [[ "${supervisor_pid}" =~ ^[1-9][0-9]*$ ]]; then
       ready=1
       break
     fi
@@ -260,7 +266,7 @@ verify_inside_container() {
   ready=0
   deadline=$((SECONDS + 180))
   while (( SECONDS < deadline )); do
-    if ! kill -0 "${entrypoint_pid}" 2>/dev/null; then
+    if ! kill -0 "${VERIFY_ENTRYPOINT_PID}" 2>/dev/null; then
       echo "Vast entrypoint exited while waiting for Milvus readiness" >&2
       return 1
     fi
