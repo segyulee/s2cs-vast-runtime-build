@@ -311,7 +311,7 @@ def build_parser() -> argparse.ArgumentParser:
                 choices=("AES256",),
                 help="send an explicit SSE-S3 header (omit for Cloudflare R2)",
             )
-        else:
+        elif command == "presign":
             subparser.add_argument("--expires-seconds", type=int, default=4 * 60 * 60)
             subparser.add_argument("--output", type=Path, required=True)
     return parser

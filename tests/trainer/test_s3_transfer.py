@@ -10,6 +10,7 @@ import pytest
 from scripts.s3_transfer import (
     FileSlice,
     _client,
+    build_parser,
     load_credentials,
     presign_plan,
     upload_part,
@@ -181,6 +182,21 @@ def test_mode_600_credentials_file_is_parsed_without_shell_evaluation(tmp_path: 
     assert stat.S_IMODE(credentials.stat().st_mode) == 0o600
     assert loaded.bucket == "private"
     assert loaded.region == "auto"
+
+
+def test_verify_parser_does_not_require_presign_output():
+    args = build_parser().parse_args(
+        [
+            "verify",
+            "--plan",
+            "transfer-plan.json",
+            "--credentials-file",
+            "r2.env",
+        ]
+    )
+
+    assert args.command == "verify"
+    assert not hasattr(args, "output")
 
 
 def test_custom_endpoint_is_forwarded_without_credentials(monkeypatch):
