@@ -1,6 +1,6 @@
 # Vast 4×RTX PRO 6000 no-SEAL 사전 대여 handoff
 
-생성 시각: 2026-07-29T08:22:00Z  
+생성 시각: 2026-07-29T08:26:33Z
 판정: **READY_TO_RENT**
 
 이 문서는 Vast instance를 생성하지 않은 상태에서 완료한 재현 가능한 사전
@@ -101,11 +101,11 @@ timeout은 각각 `60/75/90분`이다. presigned runtime manifest는 만료 시�
 
 ## 마지막 read-only offer 조회
 
-조회 시각: 2026-07-29T07:54:13Z
+조회 시각: 2026-07-29T08:26:25Z
 
 | 우선순위 | machine / offer | 상태 | 주요 gate |
 | --- | --- | --- | --- |
-| 1 | `48274 / 28705524` | 통과, rentable | verified, 4×RTX PRO 6000, GPU `97,887 MiB`, CPU `128`, RAM `503.7 GiB`, reliability `99.76788%`, 700GB 포함 예상 `$7.1926/h` |
+| 1 | `48274 / 28705524` | 통과, rentable | verified, 4×RTX PRO 6000, GPU `97,887 MiB`, CPU `128`, RAM `503.7 GiB`, reliability `99.76885%`, 700GB 포함 예상 `$7.1926/h` |
 | 2 | `56389 / 32092408` | 실패 | 조회 시점에 rentable이 아님 |
 | 기타 동일 GPU 후보 | 없음 | 해당 없음 | 다른 GPU 계열 fallback 금지 |
 
