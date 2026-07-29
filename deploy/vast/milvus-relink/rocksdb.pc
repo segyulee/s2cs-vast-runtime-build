@@ -1,0 +1,9 @@
+prefix=/opt/milvus-relink
+libdir=/opt/milvus-root/usr/lib/milvus
+includedir=${prefix}/deps/rocksdb/include
+
+Name: RocksDB
+Description: RocksDB v6.29.5 headers with the pinned Milvus runtime library
+Version: 6.29.5
+Libs: -L${libdir} -lrocksdb
+Cflags: -I${includedir}

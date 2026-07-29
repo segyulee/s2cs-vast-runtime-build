@@ -1,5 +1,13 @@
-# Milvus 2.6.x otherwise chooses the first unicast address for the proxy.
-# The Vast runtime is intentionally SSH-only, so keep every client-facing
-# Milvus listener on the container loopback interface.
+# The Vast runtime is intentionally SSH-only.  The image carries a pinned
+# Milvus v2.6.15 patch that makes each role's existing `ip` setting control
+# the kernel bind address instead of only the advertised address.
 proxy:
+  ip: 127.0.0.1
+rootCoord:
+  ip: 127.0.0.1
+queryNode:
+  ip: 127.0.0.1
+dataNode:
+  ip: 127.0.0.1
+streamingNode:
   ip: 127.0.0.1

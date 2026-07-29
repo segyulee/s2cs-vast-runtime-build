@@ -1,0 +1,9 @@
+prefix=/opt/milvus-relink
+libdir=/opt/milvus-root/usr/lib/milvus
+includedir=${prefix}/include
+
+Name: librdkafka
+Description: librdkafka v1.9.1 headers with the pinned Milvus runtime library
+Version: 1.9.1
+Libs: -L${libdir} -lrdkafka
+Cflags: -I${includedir}

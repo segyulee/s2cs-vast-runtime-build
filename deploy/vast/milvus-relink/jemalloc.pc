@@ -1,0 +1,7 @@
+libdir=/opt/milvus-root/usr/lib/milvus
+
+Name: jemalloc
+Description: jemalloc v5.2.1 from the pinned official Milvus package
+Version: 5.2.1
+Libs: -L${libdir} -ljemalloc
+Cflags:

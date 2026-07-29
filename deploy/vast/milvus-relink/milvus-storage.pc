@@ -1,0 +1,9 @@
+prefix=/opt/milvus-relink
+libdir=/opt/milvus-root/usr/lib/milvus
+includedir=${prefix}/deps/milvus-storage/cpp/include
+
+Name: Milvus Storage
+Description: Milvus Storage headers for the pinned v2.6.15 frontend relink
+Version: 2.6.15
+Libs: -L${libdir} -lmilvus-storage
+Cflags: -I${includedir}

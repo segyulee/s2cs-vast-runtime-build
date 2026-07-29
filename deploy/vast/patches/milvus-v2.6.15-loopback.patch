@@ -1,0 +1,163 @@
+--- a/pkg/util/netutil/listener.go
++++ b/pkg/util/netutil/listener.go
+@@ -4,6 +4,7 @@
+ 	"crypto/tls"
+ 	"fmt"
+ 	"net"
++	"strconv"
+ 
+ 	"github.com/milvus-io/milvus/pkg/v2/util/funcutil"
+ )
+@@ -17,7 +18,8 @@
+ 
+ 	// Use the highPriorityToUsePort if it is set.
+ 	if config.highPriorityToUsePort != 0 {
+-		if lis, err := net.Listen(config.net, fmt.Sprintf(":%d", config.highPriorityToUsePort)); err == nil {
++		address := net.JoinHostPort(config.ip, strconv.Itoa(config.highPriorityToUsePort))
++		if lis, err := net.Listen(config.net, address); err == nil {
+ 			return &NetListener{
+ 				Listener: lis,
+ 				port:     config.highPriorityToUsePort,
+@@ -26,7 +28,8 @@
+ 		}
+ 	}
+ 	// Otherwise use the port number specified by the user.
+-	lis, err := net.Listen(config.net, fmt.Sprintf(":%d", config.port))
++	address := net.JoinHostPort(config.ip, strconv.Itoa(config.port))
++	lis, err := net.Listen(config.net, address)
+ 	if err != nil {
+ 		return nil, err
+ 	}
+@@ -42,7 +45,8 @@
+ 	config := getNetListenerConfig(opts...)
+ 	// Use the highPriorityToUsePort if it is set.
+ 	if config.highPriorityToUsePort != 0 {
+-		if lis, err := tls.Listen(config.net, fmt.Sprintf(":%d", config.highPriorityToUsePort), c); err == nil {
++		address := net.JoinHostPort(config.ip, strconv.Itoa(config.highPriorityToUsePort))
++		if lis, err := tls.Listen(config.net, address, c); err == nil {
+ 			return &NetListener{
+ 				Listener: lis,
+ 				port:     config.highPriorityToUsePort,
+@@ -51,7 +55,8 @@
+ 		}
+ 	}
+ 	// Otherwise use the port number specified by the user.
+-	lis, err := tls.Listen(config.net, fmt.Sprintf(":%d", config.port), c)
++	address := net.JoinHostPort(config.ip, strconv.Itoa(config.port))
++	lis, err := tls.Listen(config.net, address, c)
+ 	if err != nil {
+ 		return nil, err
+ 	}
+--- a/pkg/util/netutil/listener_test.go
++++ b/pkg/util/netutil/listener_test.go
+@@ -1,7 +1,9 @@
+ package netutil
+ 
+ import (
++	"crypto/tls"
+ 	"fmt"
++	"net"
+ 	"testing"
+ 
+ 	"github.com/stretchr/testify/assert"
+@@ -16,6 +18,7 @@
+ 	assert.NotNil(t, l)
+ 	assert.NotZero(t, l.Port())
+ 	assert.Equal(t, l.Address(), fmt.Sprintf("127.0.0.1:%d", l.Port()))
++	assert.True(t, l.Addr().(*net.TCPAddr).IP.IsLoopback())
+ 
+ 	l2, err := NewListener(
+ 		OptIP("127.0.0.1"),
+@@ -32,7 +35,45 @@
+ 	assert.NotNil(t, l3)
+ 	assert.NotZero(t, l3.Port())
+ 	assert.Equal(t, l3.Address(), fmt.Sprintf("127.0.0.1:%d", l3.Port()))
++	assert.True(t, l3.Addr().(*net.TCPAddr).IP.IsLoopback())
+ 
+ 	l3.Close()
+ 	l.Close()
++
++	l4, err := NewListener(
++		OptIP("127.0.0.1"),
++		OptHighPriorityToUsePort(l.Port()),
++	)
++	assert.NoError(t, err)
++	assert.Equal(t, l.Port(), l4.Port())
++	assert.True(t, l4.Addr().(*net.TCPAddr).IP.IsLoopback())
++	l4.Close()
+ }
++
++func TestTLSListenerBindsConfiguredIP(t *testing.T) {
++	blocker, err := net.Listen("tcp", "127.0.0.1:0")
++	assert.NoError(t, err)
++	port := blocker.Addr().(*net.TCPAddr).Port
++	tlsConfig := &tls.Config{Certificates: []tls.Certificate{{}}}
++
++	fallback, err := NewListener(
++		OptIP("127.0.0.1"),
++		OptHighPriorityToUsePort(port),
++		OptTLS(tlsConfig),
++	)
++	assert.NoError(t, err)
++	assert.NotEqual(t, port, fallback.Port())
++	assert.True(t, fallback.Addr().(*net.TCPAddr).IP.IsLoopback())
++	fallback.Close()
++	blocker.Close()
++
++	preferred, err := NewListener(
++		OptIP("127.0.0.1"),
++		OptHighPriorityToUsePort(port),
++		OptTLS(tlsConfig),
++	)
++	assert.NoError(t, err)
++	assert.Equal(t, port, preferred.Port())
++	assert.True(t, preferred.Addr().(*net.TCPAddr).IP.IsLoopback())
++	preferred.Close()
++}
+--- a/internal/http/server.go
++++ b/internal/http/server.go
+@@ -20,6 +20,7 @@
+ 	"context"
+ 	"embed"
+ 	"fmt"
++	"net"
+ 	"net/http"
+ 	"os"
+ 	"runtime"
+@@ -38,6 +39,7 @@
+ )
+ 
+ const (
++	DefaultListenHost = "127.0.0.1"
+ 	DefaultListenPort = "9091"
+ 	ListenPortEnvKey  = "METRICS_PORT"
+ )
+@@ -300,11 +302,11 @@
+ 	port := os.Getenv(ListenPortEnvKey)
+ 	_, err := strconv.Atoi(port)
+ 	if err != nil {
+-		return fmt.Sprintf(":%s", DefaultListenPort)
++		return net.JoinHostPort(DefaultListenHost, DefaultListenPort)
+ 	}
+ 	paramtable.Get().Save(paramtable.Get().CommonCfg.MetricsPort.Key, port)
+ 
+-	return fmt.Sprintf(":%s", port)
++	return net.JoinHostPort(DefaultListenHost, port)
+ }
+ 
+ // checkExprRootAuth verifies that the request is from the root user.
+--- a/internal/http/server_test.go
++++ b/internal/http/server_test.go
+@@ -63,10 +63,10 @@
+ }
+ 
+ func (suite *HTTPServerTestSuite) TestGetHTTPAddr() {
+-	suite.Equal(getHTTPAddr(), ":"+DefaultListenPort)
++	suite.Equal(getHTTPAddr(), net.JoinHostPort(DefaultListenHost, DefaultListenPort))
+ 	testPort := "9092"
+ 	os.Setenv(ListenPortEnvKey, testPort)
+-	suite.Equal(getHTTPAddr(), ":"+testPort)
++	suite.Equal(getHTTPAddr(), net.JoinHostPort(DefaultListenHost, testPort))
+ }
+ 
+ func (suite *HTTPServerTestSuite) TestDefaultLogHandler() {

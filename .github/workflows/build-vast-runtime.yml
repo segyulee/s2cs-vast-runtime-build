@@ -26,10 +26,22 @@ jobs:
       - uses: actions/checkout@v4
 
       - name: Validate source provenance inputs
+        id: provenance
         shell: bash
+        env:
+          INPUT_TAG: ${{ inputs.tag }}
+          INPUT_SOURCE_REPOSITORY: ${{ inputs.source_repository }}
+          INPUT_SOURCE_COMMIT: ${{ inputs.source_commit }}
         run: |
-          [[ "${{ inputs.source_repository }}" =~ ^[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+$ ]]
-          [[ "${{ inputs.source_commit }}" =~ ^[0-9a-f]{40}$ ]]
+          set -euo pipefail
+          [[ "${INPUT_TAG}" =~ ^[A-Za-z0-9_][A-Za-z0-9_.-]{0,127}$ ]]
+          [[ "${INPUT_SOURCE_REPOSITORY}" =~ ^[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+$ ]]
+          [[ "${INPUT_SOURCE_COMMIT}" =~ ^[0-9a-f]{40}$ ]]
+          {
+            echo "tag=${INPUT_TAG}"
+            echo "source_repository=${INPUT_SOURCE_REPOSITORY}"
+            echo "source_commit=${INPUT_SOURCE_COMMIT}"
+          } >> "$GITHUB_OUTPUT"
 
       - name: Free runner disk space
         run: |
@@ -56,6 +68,20 @@ jobs:
             echo "uv_version=${UV_VERSION}"
             echo "milvus_version=${MILVUS_VERSION}"
             echo "milvus_deb_sha256=${MILVUS_DEB_SHA256}"
+            echo "milvus_source_commit=${MILVUS_SOURCE_COMMIT}"
+            echo "milvus_source_tarball_sha256=${MILVUS_SOURCE_TARBALL_SHA256}"
+            echo "milvus_builder_image=${MILVUS_BUILDER_IMAGE}"
+            echo "milvus_loopback_patch_sha256=${MILVUS_LOOPBACK_PATCH_SHA256}"
+            echo "milvus_storage_commit=${MILVUS_STORAGE_COMMIT}"
+            echo "milvus_storage_tarball_sha256=${MILVUS_STORAGE_TARBALL_SHA256}"
+            echo "milvus_common_commit=${MILVUS_COMMON_COMMIT}"
+            echo "milvus_common_tarball_sha256=${MILVUS_COMMON_TARBALL_SHA256}"
+            echo "arrow_commit=${ARROW_COMMIT}"
+            echo "arrow_tarball_sha256=${ARROW_TARBALL_SHA256}"
+            echo "rocksdb_commit=${ROCKSDB_COMMIT}"
+            echo "rocksdb_tarball_sha256=${ROCKSDB_TARBALL_SHA256}"
+            echo "librdkafka_commit=${LIBRDKAFKA_COMMIT}"
+            echo "librdkafka_tarball_sha256=${LIBRDKAFKA_TARBALL_SHA256}"
             echo "etcd_version=${ETCD_VERSION}"
             echo "etcd_tarball_sha256=${ETCD_TARBALL_SHA256}"
             echo "minio_release=${MINIO_RELEASE}"
@@ -68,39 +94,81 @@ jobs:
         with:
           context: .
           file: deploy/vast/Dockerfile
+          platforms: linux/amd64
           push: true
           cache-from: type=gha
           cache-to: type=gha,mode=max
-          tags: ghcr.io/${{ github.repository_owner }}/s2cs-vast:${{ inputs.tag }}
+          tags: ghcr.io/${{ github.repository_owner }}/s2cs-vast:${{ steps.provenance.outputs.tag }}
           labels: |
-            org.opencontainers.image.source=https://github.com/${{ inputs.source_repository }}
-            org.opencontainers.image.revision=${{ inputs.source_commit }}
+            org.opencontainers.image.source=https://github.com/${{ steps.provenance.outputs.source_repository }}
+            org.opencontainers.image.revision=${{ steps.provenance.outputs.source_commit }}
+            io.s2cs.milvus.source.commit=${{ steps.versions.outputs.milvus_source_commit }}
+            io.s2cs.milvus.loopback.patch.sha256=${{ steps.versions.outputs.milvus_loopback_patch_sha256 }}
+            io.s2cs.milvus.builder.image=${{ steps.versions.outputs.milvus_builder_image }}
           build-args: |
             PYTORCH_IMAGE=${{ steps.versions.outputs.pytorch_image }}
             UV_VERSION=${{ steps.versions.outputs.uv_version }}
             MILVUS_VERSION=${{ steps.versions.outputs.milvus_version }}
             MILVUS_DEB_SHA256=${{ steps.versions.outputs.milvus_deb_sha256 }}
+            MILVUS_SOURCE_COMMIT=${{ steps.versions.outputs.milvus_source_commit }}
+            MILVUS_SOURCE_TARBALL_SHA256=${{ steps.versions.outputs.milvus_source_tarball_sha256 }}
+            MILVUS_BUILDER_IMAGE=${{ steps.versions.outputs.milvus_builder_image }}
+            MILVUS_LOOPBACK_PATCH_SHA256=${{ steps.versions.outputs.milvus_loopback_patch_sha256 }}
+            MILVUS_STORAGE_COMMIT=${{ steps.versions.outputs.milvus_storage_commit }}
+            MILVUS_STORAGE_TARBALL_SHA256=${{ steps.versions.outputs.milvus_storage_tarball_sha256 }}
+            MILVUS_COMMON_COMMIT=${{ steps.versions.outputs.milvus_common_commit }}
+            MILVUS_COMMON_TARBALL_SHA256=${{ steps.versions.outputs.milvus_common_tarball_sha256 }}
+            ARROW_COMMIT=${{ steps.versions.outputs.arrow_commit }}
+            ARROW_TARBALL_SHA256=${{ steps.versions.outputs.arrow_tarball_sha256 }}
+            ROCKSDB_COMMIT=${{ steps.versions.outputs.rocksdb_commit }}
+            ROCKSDB_TARBALL_SHA256=${{ steps.versions.outputs.rocksdb_tarball_sha256 }}
+            LIBRDKAFKA_COMMIT=${{ steps.versions.outputs.librdkafka_commit }}
+            LIBRDKAFKA_TARBALL_SHA256=${{ steps.versions.outputs.librdkafka_tarball_sha256 }}
             ETCD_VERSION=${{ steps.versions.outputs.etcd_version }}
             ETCD_TARBALL_SHA256=${{ steps.versions.outputs.etcd_tarball_sha256 }}
             MINIO_RELEASE=${{ steps.versions.outputs.minio_release }}
             MINIO_BINARY_SHA256=${{ steps.versions.outputs.minio_binary_sha256 }}
 
       - name: Record immutable image
+        env:
+          IMAGE_TAG: ${{ steps.provenance.outputs.tag }}
+          REPOSITORY_OWNER: ${{ github.repository_owner }}
+          SOURCE_REPOSITORY: ${{ steps.provenance.outputs.source_repository }}
+          SOURCE_COMMIT: ${{ steps.provenance.outputs.source_commit }}
         run: |
           {
-            echo "image=ghcr.io/${{ github.repository_owner }}/s2cs-vast:${{ inputs.tag }}"
+            echo "image=ghcr.io/${REPOSITORY_OWNER}/s2cs-vast:${IMAGE_TAG}"
             echo "digest=${{ steps.build.outputs.digest }}"
-            echo "source_repository=${{ inputs.source_repository }}"
-            echo "source_commit=${{ inputs.source_commit }}"
+            echo "source_repository=${SOURCE_REPOSITORY}"
+            echo "source_commit=${SOURCE_COMMIT}"
             echo "builder_commit=${{ github.sha }}"
             echo "context_tree=$(git rev-parse 'HEAD^{tree}')"
+            echo "milvus_version=${{ steps.versions.outputs.milvus_version }}"
+            echo "milvus_deb_sha256=${{ steps.versions.outputs.milvus_deb_sha256 }}"
+            echo "milvus_source_commit=${{ steps.versions.outputs.milvus_source_commit }}"
+            echo "milvus_source_tarball_sha256=${{ steps.versions.outputs.milvus_source_tarball_sha256 }}"
+            echo "milvus_builder_image=${{ steps.versions.outputs.milvus_builder_image }}"
+            echo "milvus_loopback_patch_sha256=${{ steps.versions.outputs.milvus_loopback_patch_sha256 }}"
+            echo "milvus_storage_commit=${{ steps.versions.outputs.milvus_storage_commit }}"
+            echo "milvus_storage_tarball_sha256=${{ steps.versions.outputs.milvus_storage_tarball_sha256 }}"
+            echo "milvus_common_commit=${{ steps.versions.outputs.milvus_common_commit }}"
+            echo "milvus_common_tarball_sha256=${{ steps.versions.outputs.milvus_common_tarball_sha256 }}"
+            echo "arrow_commit=${{ steps.versions.outputs.arrow_commit }}"
+            echo "arrow_tarball_sha256=${{ steps.versions.outputs.arrow_tarball_sha256 }}"
+            echo "rocksdb_commit=${{ steps.versions.outputs.rocksdb_commit }}"
+            echo "rocksdb_tarball_sha256=${{ steps.versions.outputs.rocksdb_tarball_sha256 }}"
+            echo "librdkafka_commit=${{ steps.versions.outputs.librdkafka_commit }}"
+            echo "librdkafka_tarball_sha256=${{ steps.versions.outputs.librdkafka_tarball_sha256 }}"
           } | tee vast-image.txt
 
       - name: Verify Vast can pull the image anonymously
+        env:
+          IMAGE_TAG: ${{ steps.provenance.outputs.tag }}
+          REPOSITORY_OWNER: ${{ github.repository_owner }}
         run: |
           token="$(
             curl --fail --silent --show-error \
-              "https://ghcr.io/token?scope=repository:${{ github.repository_owner }}/s2cs-vast:pull" |
+              "https://ghcr.io/token?scope=repository:${REPOSITORY_OWNER}/s2cs-vast:pull" |
               jq --raw-output .token
           )"
           headers="$(mktemp)"
@@ -109,18 +177,31 @@ jobs:
             --output /dev/null \
             --header "Authorization: Bearer ${token}" \
             --header "Accept: application/vnd.oci.image.index.v1+json" \
-            "https://ghcr.io/v2/${{ github.repository_owner }}/s2cs-vast/manifests/${{ inputs.tag }}"
+            "https://ghcr.io/v2/${REPOSITORY_OWNER}/s2cs-vast/manifests/${IMAGE_TAG}"
           anonymous_digest="$(
             awk 'tolower($1) == "docker-content-digest:" {gsub("\r", "", $2); print $2}' "${headers}"
           )"
           test "${anonymous_digest}" = "${{ steps.build.outputs.digest }}"
 
       - name: Verify OCI revision and CPU container smoke
+        env:
+          EXPECTED_SOURCE_COMMIT: ${{ steps.provenance.outputs.source_commit }}
+          IMAGE_DIGEST: ${{ steps.build.outputs.digest }}
+          REPOSITORY_OWNER: ${{ github.repository_owner }}
         run: |
-          immutable="ghcr.io/${{ github.repository_owner }}/s2cs-vast@${{ steps.build.outputs.digest }}"
+          set -euo pipefail
+          immutable="ghcr.io/${REPOSITORY_OWNER}/s2cs-vast@${IMAGE_DIGEST}"
           docker pull "${immutable}"
           revision="$(docker image inspect "${immutable}" --format '{{ index .Config.Labels "org.opencontainers.image.revision" }}')"
-          test "${revision}" = "${{ inputs.source_commit }}"
+          test "${revision}" = "${EXPECTED_SOURCE_COMMIT}"
+          milvus_revision="$(docker image inspect "${immutable}" --format '{{ index .Config.Labels "io.s2cs.milvus.source.commit" }}')"
+          test "${milvus_revision}" = "${{ steps.versions.outputs.milvus_source_commit }}"
+          milvus_patch="$(docker image inspect "${immutable}" --format '{{ index .Config.Labels "io.s2cs.milvus.loopback.patch.sha256" }}')"
+          test "${milvus_patch}" = "${{ steps.versions.outputs.milvus_loopback_patch_sha256 }}"
+          docker run --rm --entrypoint sha256sum "${immutable}" \
+            /opt/milvus-root/usr/bin/milvus |
+            awk '{print "milvus_binary_sha256=" $1}' |
+            tee -a vast-image.txt
           docker run --rm --shm-size=1g --entrypoint /bin/bash "${immutable}" -lc '
             set -euo pipefail
             test -x /opt/scholar-search-rl/deploy/vast/entrypoint.sh
@@ -145,22 +226,79 @@ jobs:
             supervisorctl -s unix:///workspace/services/supervisor.sock start etcd minio milvus
             supervisorctl -s unix:///workspace/services/supervisor.sock status milvus |
               grep -F "RUNNING"
-            curl --fail --silent --show-error http://127.0.0.1:9091/healthz >/dev/null
+            for _ in {1..180}; do
+              if test -s /workspace/services/milvus/.loopback-ready.json \
+                && curl --fail --silent --show-error \
+                  http://127.0.0.1:9091/healthz >/dev/null; then
+                break
+              fi
+              sleep 1
+            done
+            test -s /workspace/services/milvus/.loopback-ready.json
+            test "$(stat -c %a /workspace/services/milvus/.loopback-ready.json)" = 600
+            curl --fail --silent --show-error \
+              http://127.0.0.1:9091/healthz >/dev/null
 
-            milvus_listeners="$(
-              lsof -nP -a -c milvus -iTCP -sTCP:LISTEN
+            milvus_pid="$(
+              python -c "import json; print(json.load(open(\"/workspace/services/milvus/.loopback-ready.json\", encoding=\"utf-8\"))[\"pid\"])"
             )"
-            grep -F "127.0.0.1:19530" <<<"${milvus_listeners}"
-            if grep -Eq "(\\*:|0\\.0\\.0\\.0:|\\[::\\]:)" <<<"${milvus_listeners}"; then
-              echo "Milvus has a non-loopback listener" >&2
+            kill -0 "${milvus_pid}"
+            milvus_listeners="$(
+              lsof -nP -a -p "${milvus_pid}" -iTCP -sTCP:LISTEN
+            )"
+            test "$(tail -n +2 <<<"${milvus_listeners}" | wc -l)" -eq 7
+            for port in 9091 19529 19530 21123 21124 22125 22222; do
+              grep -F "127.0.0.1:${port} (LISTEN)" <<<"${milvus_listeners}"
+            done
+            if tail -n +2 <<<"${milvus_listeners}" |
+              grep -Ev "127\\.0\\.0\\.1:(9091|19529|19530|21123|21124|22125|22222) \\(LISTEN\\)$"; then
+              echo "Milvus has an unexpected listener" >&2
               exit 1
             fi
-            guard_listener="$(lsof -nP -iTCP:9091 -sTCP:LISTEN)"
-            grep -F "127.0.0.1:9091" <<<"${guard_listener}"
-            if grep -Eq "(\\*:|0\\.0\\.0\\.0:|\\[::\\]:)" <<<"${guard_listener}"; then
-              echo "Milvus management guard has a non-loopback listener" >&2
-              exit 1
-            fi
+
+            python -c "
+            import socket
+            expected = (9091, 19529, 19530, 21123, 21124, 22125, 22222)
+            probe = socket.socket(socket.AF_INET, socket.SOCK_DGRAM)
+            probe.connect((\"192.0.2.1\", 9))
+            outer = probe.getsockname()[0]
+            probe.close()
+            for port in expected:
+                with socket.create_connection((\"127.0.0.1\", port), timeout=2):
+                    pass
+                try:
+                    exposed = socket.create_connection((outer, port), timeout=0.25)
+                except OSError:
+                    continue
+                exposed.close()
+                raise SystemExit(f\"Milvus port {port} is reachable through {outer}\")
+            "
+
+            python -c "
+            from pymilvus import MilvusClient
+            name = \"s2cs_image_loopback_smoke\"
+            client = MilvusClient(uri=\"http://127.0.0.1:19530\")
+            if client.has_collection(name):
+                client.drop_collection(name)
+            client.create_collection(
+                collection_name=name,
+                dimension=2,
+                consistency_level="Strong",
+            )
+            client.insert(
+                collection_name=name,
+                data=[{\"id\": 1, \"vector\": [0.25, 0.75]}],
+            )
+            client.flush(collection_name=name)
+            result = client.search(
+                collection_name=name,
+                data=[[0.25, 0.75]],
+                limit=1,
+                consistency_level="Strong",
+            )
+            assert result and result[0] and result[0][0][\"id\"] == 1, result
+            client.drop_collection(name)
+            "
           '
 
       - uses: actions/upload-artifact@v4
