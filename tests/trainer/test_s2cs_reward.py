@@ -100,3 +100,44 @@ def test_compute_score_batch_mixed(monkeypatch):
     # qa+paper_set batch MUST share one key set or DataProto.chunk() asserts
     # ("key parse length 16 is not equal to batch size 32"). Regression guard.
     assert set(results[0]) == set(results[1]) == {"score", "method", "parse", "recall_at_est", "rank", "n_pred"}
+
+
+def test_compute_score_batch_rejects_misaligned_fields():
+    try:
+        s2cs_reward.compute_score_batch(
+            data_sources=["s2cs_qa"],
+            solution_strs=[],
+            ground_truths=["blue"],
+            extra_infos=[{"answer_type": "qa"}],
+        )
+    except ValueError as exc:
+        assert "same length" in str(exc)
+    else:
+        raise AssertionError("misaligned reward fields must fail instead of being silently truncated")
+
+
+def test_reward_runtime_reuses_one_event_loop(monkeypatch):
+    import asyncio
+
+    loop_ids = []
+
+    async def fake_judge(question, gold, prediction, *, client, model):
+        loop_ids.append(id(asyncio.get_running_loop()))
+        return Verdict(verdict="Correct", reasoning="")
+
+    monkeypatch.setattr(s2cs_reward, "judge", fake_judge)
+    monkeypatch.setattr(s2cs_reward, "_judge_client", lambda: ("client", "model"))
+    s2cs_reward._close_runtime()
+    kwargs = {
+        "data_sources": ["s2cs_qa"],
+        "solution_strs": ["<answer>blue</answer>"],
+        "ground_truths": ["blue"],
+        "extra_infos": [{"answer_type": "qa", "question": "color?"}],
+    }
+    try:
+        s2cs_reward.compute_score_batch(**kwargs)
+        s2cs_reward.compute_score_batch(**kwargs)
+    finally:
+        s2cs_reward._close_runtime()
+
+    assert len(set(loop_ids)) == 1

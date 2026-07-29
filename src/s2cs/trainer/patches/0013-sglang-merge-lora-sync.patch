@@ -1,0 +1,112 @@
+--- a/verl/utils/fsdp_utils.py
++++ b/verl/utils/fsdp_utils.py
+@@ -676,6 +676,45 @@
+     return lora_params
+ 
+ 
++def collect_merged_lora_params(module: FSDP):
++    """Yield LoRA-merged target weights for a SGLang rollout one layer at a time.
++
++    verl 0.6 can send native LoRA tensors to vLLM, but its SGLang updater
++    ignores ``peft_config`` and therefore leaves rollout on the base policy.
++    SGLang requires merged weights. Keep the iterator lazy so the rollout
++    updater's existing tensor buckets bound temporary GPU memory instead of
++    retaining a full model-sized OrderedDict.
++
++    No in-place merge/unmerge touches actor weights, avoiding cumulative BF16
++    rounding drift across RL steps.
++    """
++    peft_model = getattr(module, "_fsdp_wrapped_module", module)
++    model = peft_model.base_model.model
++    active_adapters = getattr(peft_model, "active_adapters", ["default"])
++    if isinstance(active_adapters, str):
++        active_adapters = [active_adapters]
++
++    def iter_merged():
++        with torch.no_grad():
++            for name, lora_module in model.named_modules():
++                if not hasattr(lora_module, "get_delta_weight"):
++                    continue
++                base_layer = lora_module.get_base_layer()
++                base_weight = base_layer.weight
++                if hasattr(base_weight, "full_tensor"):
++                    base_weight = base_weight.full_tensor()
++                merged_weight = base_weight.detach().clone()
++                for adapter_name in active_adapters:
++                    merged_weight.add_(lora_module.get_delta_weight(adapter_name))
++                yield f"{name}.weight", merged_weight
++
++    if fsdp_version(module) > 0:
++        with FSDP.summon_full_params(module, writeback=False):
++            yield from iter_merged()
++    else:
++        yield from iter_merged()
++
++
+ def replace_lora_wrapper(k, peft_config):
+     """Replace LoRA parameter keys with base layer equivalents.
+ 
+--- a/verl/workers/fsdp_workers.py
++++ b/verl/workers/fsdp_workers.py
+@@ -66,6 +66,7 @@
+     MixedPrecisionPolicy,
+     apply_fsdp2,
+     collect_lora_params,
++    collect_merged_lora_params,
+     fsdp2_load_full_state_dict,
+     fsdp_version,
+     get_fsdp_wrap_policy,
+@@ -95,6 +96,15 @@
+ device_name = get_device_name()
+ 
+ 
++def _convert_weight_keys_iter(params, model):
++    """Apply Transformers checkpoint key conversion without consuming an iterator."""
++    for name, param in params:
++        converted = convert_weight_keys({name: param}, model)
++        if len(converted) != 1:
++            raise RuntimeError(f"one input weight produced {len(converted)} converted weights")
++        yield next(iter(converted.items()))
++
++
+ def create_device_mesh(world_size, fsdp_size):
+     if fsdp_size < 0 or fsdp_size >= world_size:
+         device_mesh = init_device_mesh(device_name, mesh_shape=(world_size,), mesh_dim_names=["fsdp"])
+@@ -652,19 +662,29 @@
+         peft_model = getattr(self.actor_module_fsdp, "_fsdp_wrapped_module", self.actor_module_fsdp)
+         if hasattr(peft_model, "peft_config"):  # LoRA
+             peft_config = peft_model.peft_config.get("default", None)
+-            params = collect_lora_params(
+-                module=self.actor_module_fsdp,
+-                layered_summon=self.config.rollout.get("layered_summon", False),
+-                base_sync_done=self.base_sync_done,
+-            )
++            if self.config.rollout.name == "sglang":
++                if not self.base_sync_done:
++                    raise ValueError("SGLang LoRA rollout requires rollout.load_format=safetensors")
++                # SGLang has no native delta update in this verl generation.
++                # Merge lazily so update_weights_bucket_megabytes is a real
++                # upper bound on the extra merged-weight residency.
++                params = collect_merged_lora_params(self.actor_module_fsdp)
++                params = _convert_weight_keys_iter(params, peft_model)
++            else:
++                params = collect_lora_params(
++                    module=self.actor_module_fsdp,
++                    layered_summon=self.config.rollout.get("layered_summon", False),
++                    base_sync_done=self.base_sync_done,
++                )
+             if not self.base_sync_done:
+                 params = {replace_lora_wrapper(k, peft_config): v for k, v in params.items()}
+         else:
+             params = self.actor_module_fsdp.state_dict()
+ 
+-        params = convert_weight_keys(
+-            params, getattr(self.actor_module_fsdp, "_fsdp_wrapped_module", self.actor_module_fsdp)
+-        )
++        if not (peft_config is not None and self.config.rollout.name == "sglang"):
++            params = convert_weight_keys(
++                params, getattr(self.actor_module_fsdp, "_fsdp_wrapped_module", self.actor_module_fsdp)
++            )
+ 
+         # Special handling for LoRA with sleep_level=2:
+         # When sleep_level=2, base model weights are destroyed during each sleep cycle.

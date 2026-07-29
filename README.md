@@ -85,12 +85,91 @@ inspect tool and agent behavior before building the corpus.
 
 ```bash
 uv sync --group dev --group trainer
-VERL_SRC=/path/to/compatible/verl src/s2cs/trainer/vendor_setup.sh
+src/s2cs/trainer/vendor_setup.sh
 ```
 
-`vendor_setup.sh` copies the supplied verl tree into a gitignored local
+`vendor_setup.sh` checks out the exact LiteResearcher commit used by the legacy
+value4k run (`a44a2c1d0c55c15cb617eb4bacf2a1658ee59d70`) into a gitignored
 directory, applies the integration patches, and installs it as an editable
-package.
+package. `VERL_SRC` remains available for an already-pinned local checkout.
+
+### Qwen3-4B LoRA on 8× RTX 5090
+
+The launcher separates the recovered legacy `value4k_band17_lr_seal` semantics
+from the explicit LoRA adaptation and the eight-5090 hardware overlay. It uses
+`Qwen/Qwen3-4B-Thinking-2507`, the canonical 1,613-row difficulty-band parquet,
+rank-32 all-linear LoRA, two-GPU FSDP shard groups, and eight independent TP=1
+SGLang rollout replicas. The patch set merges adapted layers for SGLang weight
+synchronization so rollout follows the current LoRA policy.
+
+The canonical ignored data files are:
+
+- `data/qa/trainer_value4k_band.jsonl`
+- `data/trajectories/verl/value4k_band17.parquet`
+
+Both train and validation use the same parquet. Do not stage anything under
+`data/`.
+
+The original run used SEAL coefficient `0.02`, but the new LoRA run may disable
+it. The launcher therefore requires an explicit choice: pass `--seal-coef 0.02`
+for the legacy `lr_seal` behavior or `--seal-coef 0.0` for an ablation.
+Retrieval must use a full BGE-M3 dense+sparse `/encode` service through
+`S2CS_EMBED_URL`; the dense-only OpenAI-compatible embedding path changes the
+retrieval environment.
+
+Inspect the complete command without requiring CUDA:
+
+```bash
+scripts/train_qwen3_4b_lora_8x5090.sh \
+  --seal-coef 0.02 \
+  --dry-run
+```
+
+Launch after the trainer environment and services are ready:
+
+```bash
+scripts/train_qwen3_4b_lora_8x5090.sh \
+  --seal-coef 0.02 \
+  --experiment-name value4k-band17-lora-seal-v1
+```
+
+The launcher validates GPU count/VRAM, shared memory, packages, dataset paths,
+and service settings before starting Ray. It writes a redacted launch manifest,
+keeps full reward traces, resumes checkpoints automatically, and retains the
+latest two actor checkpoints. Generated recipe values are protected from
+accidental trailing Hydra overrides. A deliberately non-canonical diagnostic
+run must say so explicitly:
+
+```bash
+scripts/train_qwen3_4b_lora_8x5090.sh \
+  --seal-coef 0.0 \
+  --allow-noncanonical-overrides \
+  -- \
+  trainer.total_training_steps=100 \
+  actor_rollout_ref.actor.optim.lr=5e-6
+```
+
+For a container, allocate at least 10 GiB of `/dev/shm`; otherwise pass
+`--no-use-shm`. `--skip-runtime-service-check` is only for isolated diagnostics;
+it is not a valid canonical value4k run mode.
+
+The Korean deployment and operations checklist for the baseline Vast.ai offer
+`45028032` or a revalidated equivalent (8× RTX 5090) is in
+[`docs/vast_8x5090_runbook.ko.md`](docs/vast_8x5090_runbook.ko.md).
+
+The current pre-rental target is the fixed no-SEAL 4×RTX PRO 6000 profile:
+
+```bash
+scripts/train_qwen3_4b_lora_4xpro6000.sh \
+  --seal-coef 0.0 \
+  --model-path /workspace/models/Qwen3-4B-Thinking-2507-768f209d \
+  --dry-run
+```
+
+That profile forces rollout/FSDP/TP topology `4/2/1`, keeps the canonical
+batch, rollout, context, optimizer and lifecycle values, and rejects
+OpenRouter embeddings in production. The actual judge key is read only by a
+loopback credential proxy from a mode-600 file; Ray receives a dummy key.
 
 ### Working with coding agents
 

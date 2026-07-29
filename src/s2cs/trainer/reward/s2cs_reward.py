@@ -12,11 +12,13 @@ Two entrypoints:
 """
 
 import asyncio
+import atexit
 import collections
 import json
 import logging
 import os
 import re
+import threading
 
 import openai
 
@@ -34,6 +36,56 @@ _TOOL_CALL = re.compile(r"<tool_call>\s*(\{.*?\})\s*</tool_call>", re.DOTALL)
 _GLM_TOOL_CALL = re.compile(r"<tool_call>\s*([A-Za-z_]\w*)\s*\n(.*?)</tool_call>", re.DOTALL)
 _GLM_ARG = re.compile(r"<arg_key>\s*(.*?)\s*</arg_key>\s*<arg_value>\s*(.*?)\s*</arg_value>", re.DOTALL)
 _CLIENT: dict[str, tuple] = {}
+_RUNTIME = None
+
+
+class _AsyncRuntime:
+    """Keep one event loop and HTTP connection pool alive across reward steps.
+
+    ``asyncio.run`` creates and closes a loop for every call. Reusing an
+    ``AsyncOpenAI`` client after that first loop closes can fail with
+    ``Event loop is closed`` and also discards keep-alive connections to the
+    judge. A Runner preserves the loop; the lock makes the sync reward entrypoint
+    safe if a Ray worker invokes it from more than one thread.
+    """
+
+    def __init__(self) -> None:
+        self.runner = asyncio.Runner()
+        self.lock = threading.Lock()
+
+    def run(self, coroutine):
+        with self.lock:
+            return self.runner.run(coroutine)
+
+    def close(self) -> None:
+        with self.lock:
+            client_entry = _CLIENT.pop("default", None)
+            if client_entry is not None:
+                client = client_entry[0]
+                close = getattr(client, "close", None)
+                if close is not None:
+                    try:
+                        self.runner.run(close())
+                    except (RuntimeError, OSError):
+                        pass
+            self.runner.close()
+
+
+def _runtime() -> _AsyncRuntime:
+    global _RUNTIME
+    if _RUNTIME is None:
+        _RUNTIME = _AsyncRuntime()
+    return _RUNTIME
+
+
+def _close_runtime() -> None:
+    global _RUNTIME
+    if _RUNTIME is not None:
+        _RUNTIME.close()
+        _RUNTIME = None
+
+
+atexit.register(_close_runtime)
 
 
 def _extract_answer(text: str) -> str | None:
@@ -152,22 +204,30 @@ async def _score_one(solution_str, ground_truth, extra_info, *, client, model) -
 
 
 def compute_score(data_source, solution_str, ground_truth, extra_info=None) -> dict:
-    client, model = _judge_client()
-    return asyncio.run(_score_one(solution_str, ground_truth, extra_info, client=client, model=model))
+    async def score():
+        # Construct the async HTTP client on the persistent Runner loop.
+        client, model = _judge_client()
+        return await _score_one(solution_str, ground_truth, extra_info, client=client, model=model)
+
+    return _runtime().run(score())
 
 
 def compute_score_batch(data_sources, solution_strs, ground_truths, extra_infos, **kwargs) -> list:
-    client, model = _judge_client()
-    sem = asyncio.Semaphore(int(os.environ.get("JUDGE_MAX_CONCURRENCY", "16")))
-
-    async def bounded(sol, gt, ei):
-        async with sem:
-            return await _score_one(sol, gt, ei, client=client, model=model)
+    lengths = {len(data_sources), len(solution_strs), len(ground_truths), len(extra_infos)}
+    if len(lengths) != 1:
+        raise ValueError("reward batch fields must all have the same length")
 
     async def gather():
+        client, model = _judge_client()
+        sem = asyncio.Semaphore(int(os.environ.get("JUDGE_MAX_CONCURRENCY", "16")))
+
+        async def bounded(sol, gt, ei):
+            async with sem:
+                return await _score_one(sol, gt, ei, client=client, model=model)
+
         return await asyncio.gather(*(bounded(s, g, e) for s, g, e in zip(solution_strs, ground_truths, extra_infos)))
 
-    results = asyncio.run(gather())
+    results = _runtime().run(gather())
     methods = collections.Counter(r["method"] for r in results)
     mean = sum(r["score"] for r in results) / max(1, len(results))
     sample = next((_extract_answer(s) for s in solution_strs), None)

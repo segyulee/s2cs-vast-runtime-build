@@ -9,6 +9,10 @@ torch. So we add the vendored path here.
 import sys
 from pathlib import Path
 
-_VENDOR = Path(__file__).resolve().parents[2] / "src" / "s2cs" / "trainer" / "vendor" / "verl_patched"
+_ROOT = Path(__file__).resolve().parents[2]
+_VENDOR = _ROOT / "src" / "s2cs" / "trainer" / "vendor" / "verl_patched"
 if _VENDOR.is_dir() and str(_VENDOR) not in sys.path:
     sys.path.insert(0, str(_VENDOR))
+if str(_ROOT) in sys.path:
+    sys.path.remove(str(_ROOT))
+sys.path.insert(0, str(_ROOT))

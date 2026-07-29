@@ -1,8 +1,6 @@
 --- a/verl/experimental/agent_loop/tool_parser.py
 +++ b/verl/experimental/agent_loop/tool_parser.py
-@@ -159,3 +159,58 @@
-         content = regex.sub(self.tool_call_pattern, "", text)
-
+@@ -161,1 +161,55 @@
          return content, function_calls
 +
 +

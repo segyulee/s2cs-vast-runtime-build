@@ -1,0 +1,8 @@
+{
+  "image": "REGISTRY/s2cs-vast@sha256:REPLACE_WITH_PUSHED_DIGEST",
+  "disk": 700,
+  "runtype": "ssh_direct",
+  "label": "s2cs-value4k-noseal-4xpro6000",
+  "env": "--shm-size=64g",
+  "onstart": "bash /opt/scholar-search-rl/deploy/vast/onstart.sh"
+}

@@ -1,0 +1,18 @@
+--- a/verl/utils/device.py
++++ b/verl/utils/device.py
+@@ -15,6 +15,7 @@
+ # See the License for the specific language governing permissions and
+ # limitations under the License.
+ 
+ import logging
++import os
+ 
+ import torch
+@@ -91,6 +92,8 @@
+     Args:
+         enable (bool): Whether to enable expandable segments. Used to avoid OOM.
+     """
++    if os.environ.get("S2CS_DISABLE_EXPANDABLE_SEGMENTS") == "1":
++        return
+     if is_cuda_available:
+         torch.cuda.memory._set_allocator_settings(f"expandable_segments:{enable}")
