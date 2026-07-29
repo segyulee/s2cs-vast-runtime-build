@@ -48,6 +48,8 @@ RUN curl --fail --location --retry 5 \
     && dpkg-deb --extract /tmp/milvus.deb /opt/milvus-root \
     && rm /tmp/milvus.deb
 
+COPY deploy/vast/milvus-user.yaml /opt/milvus-root/etc/milvus/configs/user.yaml
+
 WORKDIR /opt/scholar-search-rl
 COPY pyproject.toml uv.lock README.md LICENSE ./
 RUN --mount=type=cache,target=/root/.cache/uv \
@@ -76,8 +78,10 @@ RUN --mount=type=cache,target=/root/.cache/uv \
 
 COPY deploy/vast/supervisord.conf /etc/supervisor/conf.d/s2cs.conf
 RUN chmod 0755 deploy/vast/entrypoint.sh deploy/vast/onstart.sh deploy/vast/bin/*.sh scripts/*.sh \
+    && chmod 0755 deploy/vast/bin/milvus_metrics_loopback_guard.py \
     && test -x deploy/vast/entrypoint.sh \
     && test -x deploy/vast/bin/start-judge-proxy.sh \
+    && test -x deploy/vast/bin/milvus_metrics_loopback_guard.py \
     && command -v etcd minio milvus supervisorctl zstd \
     && mkdir -p /workspace
 

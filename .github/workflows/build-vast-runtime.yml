@@ -121,12 +121,46 @@ jobs:
           docker pull "${immutable}"
           revision="$(docker image inspect "${immutable}" --format '{{ index .Config.Labels "org.opencontainers.image.revision" }}')"
           test "${revision}" = "${{ inputs.source_commit }}"
-          docker run --rm --entrypoint /bin/bash "${immutable}" -lc '
+          docker run --rm --shm-size=1g --entrypoint /bin/bash "${immutable}" -lc '
             set -euo pipefail
             test -x /opt/scholar-search-rl/deploy/vast/entrypoint.sh
             test -x /opt/scholar-search-rl/deploy/vast/bin/start-judge-proxy.sh
+            test -x /opt/scholar-search-rl/deploy/vast/bin/milvus_metrics_loopback_guard.py
             command -v supervisorctl etcd minio milvus zstd
             python -c "import boto3, hydra, peft, sglang, torch, torchao, torchdata, torch_memory_saver, verl, wandb"
+
+            /opt/scholar-search-rl/deploy/vast/entrypoint.sh &
+            entrypoint_pid="$!"
+            cleanup() {
+              kill -TERM "${entrypoint_pid}" 2>/dev/null || true
+              wait "${entrypoint_pid}" 2>/dev/null || true
+            }
+            trap cleanup EXIT
+            for _ in {1..30}; do
+              if supervisorctl -s unix:///workspace/services/supervisor.sock status >/dev/null 2>&1; then
+                break
+              fi
+              sleep 1
+            done
+            supervisorctl -s unix:///workspace/services/supervisor.sock start etcd minio milvus
+            supervisorctl -s unix:///workspace/services/supervisor.sock status milvus |
+              grep -F "RUNNING"
+            curl --fail --silent --show-error http://127.0.0.1:9091/healthz >/dev/null
+
+            milvus_listeners="$(
+              lsof -nP -a -c milvus -iTCP -sTCP:LISTEN
+            )"
+            grep -F "127.0.0.1:19530" <<<"${milvus_listeners}"
+            if grep -Eq "(\\*:|0\\.0\\.0\\.0:|\\[::\\]:)" <<<"${milvus_listeners}"; then
+              echo "Milvus has a non-loopback listener" >&2
+              exit 1
+            fi
+            guard_listener="$(lsof -nP -iTCP:9091 -sTCP:LISTEN)"
+            grep -F "127.0.0.1:9091" <<<"${guard_listener}"
+            if grep -Eq "(\\*:|0\\.0\\.0\\.0:|\\[::\\]:)" <<<"${guard_listener}"; then
+              echo "Milvus management guard has a non-loopback listener" >&2
+              exit 1
+            fi
           '
 
       - uses: actions/upload-artifact@v4

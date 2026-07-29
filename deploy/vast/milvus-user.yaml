@@ -1,0 +1,5 @@
+# Milvus 2.6.x otherwise chooses the first unicast address for the proxy.
+# The Vast runtime is intentionally SSH-only, so keep every client-facing
+# Milvus listener on the container loopback interface.
+proxy:
+  ip: 127.0.0.1

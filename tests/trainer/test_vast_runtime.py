@@ -1,4 +1,8 @@
+import importlib.util
 import json
+import threading
+import urllib.error
+import urllib.request
 from pathlib import Path
 
 
@@ -12,8 +16,62 @@ def test_milvus_uses_packaged_config_with_external_etcd_and_minio():
     assert 'MINIO_PORT="${MINIO_PORT:-9000}"' in script
     assert "cd /opt/milvus-root/etc/milvus" in script
     assert script.index("cd /opt/milvus-root/etc/milvus") < script.index(
-        "exec /opt/milvus-root/usr/bin/milvus run standalone"
+        "/opt/milvus-root/usr/bin/milvus run standalone &"
     )
+
+
+def test_milvus_client_and_management_ports_are_forced_to_loopback():
+    repo_root = Path(__file__).resolve().parents[2]
+    script = (repo_root / "deploy/vast/bin/start-milvus.sh").read_text(
+        encoding="utf-8"
+    )
+    user_config = (repo_root / "deploy/vast/milvus-user.yaml").read_text(
+        encoding="utf-8"
+    )
+    dockerfile = (repo_root / "deploy/vast/Dockerfile").read_text(encoding="utf-8")
+
+    assert "proxy:\n  ip: 127.0.0.1\n" in user_config
+    assert "COPY deploy/vast/milvus-user.yaml" in dockerfile
+    assert "milvus_metrics_loopback_guard.py" in script
+    assert "http://127.0.0.1:9091/_s2cs_loopback_guard" in script
+    assert 'wait -n -p exited_pid "${milvus_pid}" "${guard_pid}"' in script
+
+
+def test_milvus_management_guard_has_a_fixed_loopback_bind_and_no_file_server():
+    repo_root = Path(__file__).resolve().parents[2]
+    guard_path = (
+        repo_root / "deploy/vast/bin/milvus_metrics_loopback_guard.py"
+    )
+    spec = importlib.util.spec_from_file_location("milvus_loopback_guard", guard_path)
+    assert spec is not None and spec.loader is not None
+    guard = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(guard)
+
+    assert guard.LOOPBACK_HOST == "127.0.0.1"
+    assert guard.MANAGEMENT_PORT == 9091
+    server = guard.LoopbackGuardServer(
+        (guard.LOOPBACK_HOST, 0), guard.LoopbackGuardHandler
+    )
+    thread = threading.Thread(target=server.serve_forever, daemon=True)
+    thread.start()
+    try:
+        host, port = server.server_address
+        assert host == "127.0.0.1"
+        with urllib.request.urlopen(
+            f"http://127.0.0.1:{port}{guard.READY_PATH}", timeout=2
+        ) as response:
+            assert response.status == 204
+            assert response.read() == b""
+        try:
+            urllib.request.urlopen(f"http://127.0.0.1:{port}/etc/passwd", timeout=2)
+        except urllib.error.HTTPError as exc:
+            assert exc.code == 404
+        else:
+            raise AssertionError("guard unexpectedly served an arbitrary path")
+    finally:
+        server.shutdown()
+        server.server_close()
+        thread.join(timeout=2)
 
 
 def test_instance_request_provisions_large_shared_memory():

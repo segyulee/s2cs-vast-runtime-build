@@ -26,5 +26,59 @@ until curl --fail --silent http://127.0.0.1:9000/minio/health/live >/dev/null; d
   sleep 1
 done
 
+guard_script="/opt/scholar-search-rl/deploy/vast/bin/milvus_metrics_loopback_guard.py"
+guard_pid=""
+milvus_pid=""
+
+cleanup() {
+  trap - EXIT TERM INT
+  for child_pid in "${milvus_pid}" "${guard_pid}"; do
+    if [[ -n "${child_pid}" ]] && kill -0 "${child_pid}" 2>/dev/null; then
+      kill -TERM "${child_pid}" 2>/dev/null || true
+    fi
+  done
+  for child_pid in "${milvus_pid}" "${guard_pid}"; do
+    if [[ -n "${child_pid}" ]]; then
+      wait "${child_pid}" 2>/dev/null || true
+    fi
+  done
+}
+trap cleanup EXIT
+trap 'exit 143' TERM
+trap 'exit 130' INT
+
+/opt/scholar-search-rl/.venv/bin/python "${guard_script}" &
+guard_pid="$!"
+guard_ready=false
+for _ in {1..50}; do
+  if curl \
+    --fail \
+    --silent \
+    --max-time 1 \
+    http://127.0.0.1:9091/_s2cs_loopback_guard \
+    >/dev/null; then
+    guard_ready=true
+    break
+  fi
+  sleep 0.1
+done
+if [[ "${guard_ready}" != "true" ]]; then
+  echo "Milvus loopback management-port guard failed to start" >&2
+  exit 70
+fi
+
 cd /opt/milvus-root/etc/milvus
-exec /opt/milvus-root/usr/bin/milvus run standalone
+/opt/milvus-root/usr/bin/milvus run standalone &
+milvus_pid="$!"
+
+set +e
+exited_pid=""
+wait -n -p exited_pid "${milvus_pid}" "${guard_pid}"
+child_status="$?"
+set -e
+
+if [[ "${exited_pid}" == "${guard_pid}" ]]; then
+  echo "Milvus loopback management-port guard exited unexpectedly" >&2
+  exit 70
+fi
+exit "${child_status}"
