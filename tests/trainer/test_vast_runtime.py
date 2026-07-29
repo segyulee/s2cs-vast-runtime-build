@@ -170,5 +170,5 @@ def test_image_workflow_verifies_anonymous_digest():
 
     assert "ghcr.io/token?scope=repository:" in workflow
     assert "docker-content-digest:" in workflow
-    assert "steps.build.outputs.digest" in workflow
+    assert "PUBLISHED_IMAGE_DIGEST" in workflow
     assert "api.github.com/user/packages" not in workflow
