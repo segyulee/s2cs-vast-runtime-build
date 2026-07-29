@@ -192,3 +192,6 @@ def test_image_workflow_verifies_anonymous_digest():
     assert "docker-content-digest:" in workflow
     assert "steps.build.outputs.digest" in workflow
     assert "api.github.com/user/packages" not in workflow
+    assert "<<'CONTAINER'" in workflow
+    assert workflow.count("python - <<'PY'") >= 2
+    assert 'python -c "\n' not in workflow

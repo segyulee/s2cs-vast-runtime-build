@@ -202,106 +202,111 @@ jobs:
             /opt/milvus-root/usr/bin/milvus |
             awk '{print "milvus_binary_sha256=" $1}' |
             tee -a vast-image.txt
-          docker run --rm --shm-size=1g --entrypoint /bin/bash "${immutable}" -lc '
-            set -euo pipefail
-            test -x /opt/scholar-search-rl/deploy/vast/entrypoint.sh
-            test -x /opt/scholar-search-rl/deploy/vast/bin/start-judge-proxy.sh
-            test -x /opt/scholar-search-rl/deploy/vast/bin/milvus_metrics_loopback_guard.py
-            command -v supervisorctl etcd minio milvus zstd
-            python -c "import boto3, hydra, peft, sglang, torch, torchao, torchdata, torch_memory_saver, verl, wandb"
+          docker run --rm --interactive --shm-size=1g \
+            --entrypoint /bin/bash "${immutable}" -s <<'CONTAINER'
+          set -euo pipefail
+          test -x /opt/scholar-search-rl/deploy/vast/entrypoint.sh
+          test -x /opt/scholar-search-rl/deploy/vast/bin/start-judge-proxy.sh
+          test -x /opt/scholar-search-rl/deploy/vast/bin/milvus_metrics_loopback_guard.py
+          command -v supervisorctl etcd minio milvus zstd
+          python -c "import boto3, hydra, peft, sglang, torch, torchao, torchdata, torch_memory_saver, verl, wandb"
 
-            /opt/scholar-search-rl/deploy/vast/entrypoint.sh &
-            entrypoint_pid="$!"
-            cleanup() {
-              kill -TERM "${entrypoint_pid}" 2>/dev/null || true
-              wait "${entrypoint_pid}" 2>/dev/null || true
-            }
-            trap cleanup EXIT
-            for _ in {1..30}; do
-              if supervisorctl -s unix:///workspace/services/supervisor.sock status >/dev/null 2>&1; then
-                break
-              fi
-              sleep 1
-            done
-            supervisorctl -s unix:///workspace/services/supervisor.sock start etcd minio milvus
-            supervisorctl -s unix:///workspace/services/supervisor.sock status milvus |
-              grep -F "RUNNING"
-            for _ in {1..180}; do
-              if test -s /workspace/services/milvus/.loopback-ready.json \
-                && curl --fail --silent --show-error \
-                  http://127.0.0.1:9091/healthz >/dev/null; then
-                break
-              fi
-              sleep 1
-            done
-            test -s /workspace/services/milvus/.loopback-ready.json
-            test "$(stat -c %a /workspace/services/milvus/.loopback-ready.json)" = 600
-            curl --fail --silent --show-error \
-              http://127.0.0.1:9091/healthz >/dev/null
-
-            milvus_pid="$(
-              python -c "import json; print(json.load(open(\"/workspace/services/milvus/.loopback-ready.json\", encoding=\"utf-8\"))[\"pid\"])"
-            )"
-            kill -0 "${milvus_pid}"
-            milvus_listeners="$(
-              lsof -nP -a -p "${milvus_pid}" -iTCP -sTCP:LISTEN
-            )"
-            test "$(tail -n +2 <<<"${milvus_listeners}" | wc -l)" -eq 7
-            for port in 9091 19529 19530 21123 21124 22125 22222; do
-              grep -F "127.0.0.1:${port} (LISTEN)" <<<"${milvus_listeners}"
-            done
-            if tail -n +2 <<<"${milvus_listeners}" |
-              grep -Ev "127\\.0\\.0\\.1:(9091|19529|19530|21123|21124|22125|22222) \\(LISTEN\\)$"; then
-              echo "Milvus has an unexpected listener" >&2
-              exit 1
+          /opt/scholar-search-rl/deploy/vast/entrypoint.sh &
+          entrypoint_pid="$!"
+          cleanup() {
+            kill -TERM "${entrypoint_pid}" 2>/dev/null || true
+            wait "${entrypoint_pid}" 2>/dev/null || true
+          }
+          trap cleanup EXIT
+          for _ in {1..30}; do
+            if supervisorctl -s unix:///workspace/services/supervisor.sock status >/dev/null 2>&1; then
+              break
             fi
+            sleep 1
+          done
+          supervisorctl -s unix:///workspace/services/supervisor.sock start etcd minio milvus
+          supervisorctl -s unix:///workspace/services/supervisor.sock status milvus |
+            grep -F "RUNNING"
+          for _ in {1..180}; do
+            if test -s /workspace/services/milvus/.loopback-ready.json \
+              && curl --fail --silent --show-error \
+                http://127.0.0.1:9091/healthz >/dev/null; then
+              break
+            fi
+            sleep 1
+          done
+          test -s /workspace/services/milvus/.loopback-ready.json
+          test "$(stat -c %a /workspace/services/milvus/.loopback-ready.json)" = 600
+          curl --fail --silent --show-error \
+            http://127.0.0.1:9091/healthz >/dev/null
 
-            python -c "
-            import socket
-            expected = (9091, 19529, 19530, 21123, 21124, 22125, 22222)
-            probe = socket.socket(socket.AF_INET, socket.SOCK_DGRAM)
-            probe.connect((\"192.0.2.1\", 9))
-            outer = probe.getsockname()[0]
-            probe.close()
-            for port in expected:
-                with socket.create_connection((\"127.0.0.1\", port), timeout=2):
-                    pass
-                try:
-                    exposed = socket.create_connection((outer, port), timeout=0.25)
-                except OSError:
-                    continue
-                exposed.close()
-                raise SystemExit(f\"Milvus port {port} is reachable through {outer}\")
-            "
+          milvus_pid="$(
+            python -c "import json; print(json.load(open(\"/workspace/services/milvus/.loopback-ready.json\", encoding=\"utf-8\"))[\"pid\"])"
+          )"
+          kill -0 "${milvus_pid}"
+          milvus_listeners="$(
+            lsof -nP -a -p "${milvus_pid}" -iTCP -sTCP:LISTEN
+          )"
+          test "$(tail -n +2 <<<"${milvus_listeners}" | wc -l)" -eq 7
+          for port in 9091 19529 19530 21123 21124 22125 22222; do
+            grep -F "127.0.0.1:${port} (LISTEN)" <<<"${milvus_listeners}"
+          done
+          if tail -n +2 <<<"${milvus_listeners}" |
+            grep -Ev "127\\.0\\.0\\.1:(9091|19529|19530|21123|21124|22125|22222) \\(LISTEN\\)$"; then
+            echo "Milvus has an unexpected listener" >&2
+            exit 1
+          fi
 
-            python -c "
-            from pymilvus import MilvusClient
-            name = \"s2cs_image_loopback_smoke\"
-            client = MilvusClient(uri=\"http://127.0.0.1:19530\")
-            if client.has_collection(name):
-                client.drop_collection(name)
-            client.create_collection(
-                collection_name=name,
-                dimension=2,
-                consistency_level="Strong",
-            )
-            client.insert(
-                collection_name=name,
-                data=[{\"id\": 1, \"vector\": [0.25, 0.75]}],
-            )
-            client.flush(collection_name=name)
-            result = client.search(
-                collection_name=name,
-                data=[[0.25, 0.75]],
-                limit=1,
-                consistency_level="Strong",
-            )
-            assert result and result[0] and result[0][0][\"id\"] == 1, result
-            client.drop_collection(name)
-            "
-          '
+          python - <<'PY'
+          import socket
+
+          expected = (9091, 19529, 19530, 21123, 21124, 22125, 22222)
+          probe = socket.socket(socket.AF_INET, socket.SOCK_DGRAM)
+          probe.connect(("192.0.2.1", 9))
+          outer = probe.getsockname()[0]
+          probe.close()
+          for port in expected:
+              with socket.create_connection(("127.0.0.1", port), timeout=2):
+                  pass
+              try:
+                  exposed = socket.create_connection((outer, port), timeout=0.25)
+              except OSError:
+                  continue
+              exposed.close()
+              raise SystemExit(f"Milvus port {port} is reachable through {outer}")
+          PY
+
+          python - <<'PY'
+          from pymilvus import MilvusClient
+
+          name = "s2cs_image_loopback_smoke"
+          client = MilvusClient(uri="http://127.0.0.1:19530")
+          if client.has_collection(name):
+              client.drop_collection(name)
+          client.create_collection(
+              collection_name=name,
+              dimension=2,
+              consistency_level="Strong",
+          )
+          client.insert(
+              collection_name=name,
+              data=[{"id": 1, "vector": [0.25, 0.75]}],
+          )
+          client.flush(collection_name=name)
+          result = client.search(
+              collection_name=name,
+              data=[[0.25, 0.75]],
+              limit=1,
+              consistency_level="Strong",
+          )
+          assert result and result[0] and result[0][0]["id"] == 1, result
+          client.drop_collection(name)
+          PY
+          CONTAINER
 
       - uses: actions/upload-artifact@v4
+        if: always()
         with:
           name: vast-image
           path: vast-image.txt
+          if-no-files-found: warn
