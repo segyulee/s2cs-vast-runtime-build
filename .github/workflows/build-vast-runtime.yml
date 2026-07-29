@@ -13,19 +13,19 @@ on:
       source_commit:
         description: Exact source commit recorded in the published image
         required: true
-        default: c5129d19d347be79c0601eb0165e37fc137b7043
+        default: 8ebd7e9fdc63a00e82219e56875da0b0af3e175e
 
 permissions:
   contents: read
 
 env:
   PUBLISHED_IMAGE_REGISTRY_REPOSITORY: ghcr.io/segyulee/s2cs-vast
-  PUBLISHED_IMAGE_BUILDER_COMMIT: c5129d19d347be79c0601eb0165e37fc137b7043
-  PUBLISHED_IMAGE_CONTEXT_TREE: f514a1fdb9a21740fab84fe0bcf1f66de1cf2c6c
+  PUBLISHED_IMAGE_BUILDER_COMMIT: 8ebd7e9fdc63a00e82219e56875da0b0af3e175e
+  PUBLISHED_IMAGE_CONTEXT_TREE: 247338366c0c671741401b10c64f698c43971981
   PUBLISHED_IMAGE_SOURCE_REPOSITORY: segyulee/s2cs-vast-runtime-build
-  PUBLISHED_IMAGE_SOURCE_COMMIT: c5129d19d347be79c0601eb0165e37fc137b7043
-  # Published by independently verified build run 30476104737.
-  PUBLISHED_IMAGE_DIGEST: sha256:9180a89c072170cce0ef34fd7078ea8f5c49553a94e259641a34e1bfd826e66e
+  PUBLISHED_IMAGE_SOURCE_COMMIT: 8ebd7e9fdc63a00e82219e56875da0b0af3e175e
+  # Exact outputs from successful build run 30494731402, pinned for independent verification.
+  PUBLISHED_IMAGE_DIGEST: sha256:64d056fed2fb79e39ebcf2fd5d4d0632164b3cfea881acf8628160ebfe3ff524
   PUBLISHED_MILVUS_SOURCE_COMMIT: 148c06a44f018e8407ab22e6655173c602cafd41
   PUBLISHED_MILVUS_LOOPBACK_PATCH_SHA256: debc71bc706fe8348b7d85fce8ce6e06088a4eacc6ff72846120ab6072233184
   PUBLISHED_MILVUS_BUILDER_IMAGE: milvusdb/milvus-env:ubuntu22.04-20260318-39568a2@sha256:0c05f0e079e430777f5c8f9ef2564d416151bc806a7f665b4f2f87bcaf57b3e5
@@ -52,8 +52,8 @@ jobs:
           INPUT_SOURCE_COMMIT: ${{ inputs.source_commit }}
         run: |
           set -euo pipefail
-          test "${PUBLISHED_IMAGE_DIGEST}" != "UNSET_PENDING_RUN_30476104737"
-          test "${PUBLISHED_MILVUS_BINARY_SHA256}" != "UNSET_PENDING_RUN_30476104737"
+          test "${PUBLISHED_IMAGE_DIGEST}" != "UNSET_PENDING_RUN_30494731402"
+          test "${PUBLISHED_MILVUS_BINARY_SHA256}" != "UNSET_PENDING_RUN_30494731402"
           [[ "${PUBLISHED_IMAGE_BUILDER_COMMIT}" =~ ^[0-9a-f]{40}$ ]]
           [[ "${PUBLISHED_IMAGE_CONTEXT_TREE}" =~ ^[0-9a-f]{40}$ ]]
           [[ "${PUBLISHED_IMAGE_DIGEST}" =~ ^sha256:[0-9a-f]{64}$ ]]
