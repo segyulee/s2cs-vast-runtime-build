@@ -10,9 +10,9 @@ usage() {
 
 redact_diagnostics() {
   sed -E \
-    -e 's/(Authorization:[[:space:]]*Bearer)[[:space:]]+[^[:space:],;]+/\1 [REDACTED]/Ig' \
-    -e 's/("(access|secret|password|token|authorization|credential)[^"]*"[[:space:]]*:[[:space:]]*)"[^"]*"/\1"[REDACTED]"/Ig' \
-    -e 's/((access|secret|password|token|authorization|credential)[A-Za-z0-9_. -]*[=:])[[:space:]]*[^[:space:],;]+/\1[REDACTED]/Ig' \
+    -e 's/((^|[[:space:]])Authorization:[[:space:]]*).*/\1[REDACTED]/Ig' \
+    -e 's/("[^"]*(access|secret|password|token|authorization|credential|api[_ -]?key)[^"]*"[[:space:]]*:[[:space:]]*)"[^"]*"/\1"[REDACTED]"/Ig' \
+    -e 's/((access|secret|password|token|authorization|credential|api[_ -]?key)[A-Za-z0-9_. -]*[=:])[[:space:]]*[^[:space:],;]+/\1[REDACTED]/Ig' \
     -e 's#(https?://)[^/@[:space:]]+:[^/@[:space:]]+@#\1[REDACTED]@#g'
 }
 
@@ -21,15 +21,21 @@ self_test_redaction() {
   redacted="$(
     printf '%s\n' \
       'Authorization: Bearer bearer-fixture-secret' \
+      'Authorization: Basic basic-fixture-secret' \
       '{"token":"json-fixture-secret"}' \
       'AWS_SECRET_ACCESS_KEY=env-fixture-secret' \
+      'OPENROUTER_API_KEY=openrouter-fixture-secret' \
+      'WANDB_API-KEY=wandb-fixture-secret' \
       'https://fixture-user:fixture-password@example.invalid/path' |
       redact_diagnostics
   )"
   for fixture in \
     bearer-fixture-secret \
+    basic-fixture-secret \
     json-fixture-secret \
     env-fixture-secret \
+    openrouter-fixture-secret \
+    wandb-fixture-secret \
     fixture-user \
     fixture-password; do
     if grep -Fq "${fixture}" <<<"${redacted}"; then
